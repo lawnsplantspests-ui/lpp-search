@@ -61,6 +61,18 @@ input::placeholder{color:rgba(245,240,232,0.25)}
 #map.show{display:block}
 .leaflet-container{background:#1a2620;font-family:'DM Sans',sans-serif}
 
+/* Pin picker — shown when the lookup can't place the exact house */
+.pick-wrap{position:relative;margin-bottom:12px}
+#pickMap{height:360px;border-radius:14px;border:1px solid var(--border);overflow:hidden}
+.pick-cross{position:absolute;left:50%;top:50%;width:44px;height:44px;transform:translate(-50%,-50%);z-index:500;pointer-events:none}
+.pick-row{display:flex;gap:8px;margin-bottom:4px}
+.pick-row .log-btn{margin-top:0;flex:1}
+.pick-hint{font-size:12.5px;line-height:1.5;color:rgba(245,240,232,0.7);margin:10px 2px 0}
+.checked-from{font-size:12.5px;line-height:1.5;color:rgba(245,240,232,0.7);margin-bottom:12px;padding:0 2px}
+.checked-from b{color:var(--cream)}
+.coverage-note ul{margin:7px 0 0 17px}
+.coverage-note li{margin-bottom:3px}
+
 /* Contact cards */
 .contact-card{background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:12px;animation:slideIn 0.4s ease both}
 .contact-card.hyper{border-color:rgba(192,57,43,0.35);background:rgba(192,57,43,0.05)}
@@ -306,6 +318,7 @@ let registry = [];
 let currentUser = null;
 let map = null;
 let currentSearchPoint = null;
+let lastAddress = '';
 let currentContact = null;
 
 // ── Auth guard ──────────────────────────────────────────
@@ -396,14 +409,122 @@ async function flushOutbox() {
 
 window.addEventListener('online', flushOutbox);
 
-// ── Geocoding ───────────────────────────────────────────
-async function geocode(address) {
-  const url = 'https://nominatim.openstreetmap.org/search?format=json&q=' + encodeURIComponent(address) + '&limit=1&countrycodes=us';
-  const res = await fetch(url, { headers: { 'User-Agent': 'LPP-Search/1.0' } });
-  const results = await res.json();
-  if (!results || results.length === 0) return null;
-  return { lat: parseFloat(results[0].lat), lng: parseFloat(results[0].lon), display: results[0].display_name };
+// ── Finding the job site ─────────────────────────────────
+// The lookup service happily returns the middle of a ROAD (or a whole town) when it doesn't know the
+// house number. Checking 500ft around that point can say "Clear" for the wrong place, so only a match
+// on the exact house number counts as found. Anything else goes to the pin picker below.
+async function lookup(q) {
+  const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=us&q=' + encodeURIComponent(q));
+  if (!res.ok) throw new Error('lookup ' + res.status);
+  return (await res.json()).map(r => ({
+    lat: parseFloat(r.lat), lng: parseFloat(r.lon), display: r.display_name,
+    house: (r.address && r.address.house_number) || '', zip: (r.address && r.address.postcode) || ''
+  }));
 }
+
+function typedHouseNumber(address) {
+  const m = address.match(/^\s*(\d+(?:-\d+)?[a-z]?)(?=[\s,])/i); // '12B Oak' yes, but the N in '501 N 3rd' is a direction
+  return m ? m[1].toLowerCase() : '';
+}
+
+// → { exact:true, point } or { exact:false, start:{lat,lng,zoom}, why }
+async function findJobSite(address) {
+  const HOME = { lat: 40.2732, lng: -76.8867, zoom: 11 };
+  let hits;
+  try { hits = await lookup(address); }
+  catch (e) { return { exact: false, start: HOME, why: 'The address lookup isn’t answering right now.' }; }
+
+  const num = typedHouseNumber(address);
+  const zip = (address.match(/\b(\d{5})(?:-\d{4})?\s*$/) || [])[1] || '';
+  const houses = num ? hits.filter(h => h.house.toLowerCase().split(/[;,]/).some(x => x.replace(/\s/g, '') === num)) : [];
+
+  if (houses.length) {
+    const h = houses[0];
+    const spread = houses.some(o => distanceFeet(h.lat, h.lng, o.lat, o.lng) > 500);
+    if (spread) return { exact: false, start: { lat: h.lat, lng: h.lng, zoom: 16 }, why: 'More than one place matches that address.' };
+    if (zip && h.zip && h.zip.slice(0, 5) !== zip) return { exact: false, start: { lat: h.lat, lng: h.lng, zoom: 17 }, why: `The closest match is in ZIP ${h.zip}, not ${zip}.` };
+    return { exact: true, point: h };
+  }
+  const why = num ? 'Couldn’t find that exact house number.' : 'That isn’t a full street address with a house number.';
+  if (hits.length) return { exact: false, start: { lat: hits[0].lat, lng: hits[0].lng, zoom: 15 }, why };
+  // Road unknown too: open the map at the town
+  const town = address.split(',').slice(1).join(',').trim();
+  if (town) {
+    try { const t = await lookup(town); if (t.length) return { exact: false, start: { lat: t[0].lat, lng: t[0].lng, zoom: 13 }, why }; } catch (e) {}
+  }
+  return { exact: false, start: HOME, why };
+}
+
+// ── Pin picker ───────────────────────────────────────────
+const PICK_ZOOM = 17; // close enough in to tell one house from the next
+function showPicker(address, start, why) {
+  const area = document.getElementById('resultArea');
+  if (map) { map.remove(); map = null; }
+  currentSearchPoint = null;
+  area.innerHTML = `
+    <div class="result-banner warning">
+      <div class="result-icon">📍</div>
+      <div class="result-text"><h3>Not Checked Yet</h3>
+        <p>${escapeHtml(why)} Put the crosshair on the job site, then check from there.</p></div>
+    </div>
+    <div class="pick-wrap">
+      <div id="pickMap"></div>
+      <svg class="pick-cross" viewBox="0 0 44 44" fill="none" aria-hidden="true"><g stroke="#000" stroke-width="5" opacity=".55"><circle cx="22" cy="22" r="11"/><path d="M22 1v14M22 29v14M1 22h14M29 22h14"/></g><g stroke="#fff" stroke-width="2.5"><circle cx="22" cy="22" r="11"/><path d="M22 1v14M22 29v14M1 22h14M29 22h14"/></g></svg>
+    </div>
+    <div class="pick-row">
+      <button class="log-btn" id="pickGps">🎯 Use My Location</button>
+      <button class="log-btn" id="pickLayer">🗺️ Street Map</button>
+    </div>
+    <div class="pick-hint" id="pickHint"></div>
+    <button class="btn" id="pickGo" disabled>Check 500ft From Here</button>`;
+
+  const pm = map = L.map('pickMap', { attributionControl: false }).setView([start.lat, start.lng], start.zoom);
+  const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 });
+  const street = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
+  sat.addTo(pm);
+
+  const go = document.getElementById('pickGo'), hint = document.getElementById('pickHint');
+  let touched = false, gpsNote = '';
+  // The starting spot is only a guess, so it can't be checked until Devon has moved the map himself.
+  const update = () => {
+    const close = pm.getZoom() >= PICK_ZOOM;
+    go.disabled = !(touched && close);
+    hint.textContent = !touched ? 'Drag the map until the crosshair is on the property.'
+      : !close ? 'Zoom in closer so you can see the house.' : (gpsNote || 'Crosshair on the house? Good to check.');
+  };
+  pm.on('dragend', () => { touched = true; gpsNote = ''; update(); });
+  pm.on('zoomend', update);
+  update();
+
+  document.getElementById('pickLayer').onclick = e => {
+    const onSat = pm.hasLayer(sat);
+    pm.removeLayer(onSat ? sat : street); (onSat ? street : sat).addTo(pm);
+    e.currentTarget.textContent = onSat ? '🛰️ Satellite' : '🗺️ Street Map';
+  };
+  document.getElementById('pickGps').onclick = () => {
+    if (!navigator.geolocation) { hint.textContent = 'This device can’t share its location. Drag the map instead.'; return; }
+    hint.textContent = 'Getting your location...';
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (map !== pm) return; // a new search started meanwhile
+      const ft = Math.round(pos.coords.accuracy * 3.281);
+      gpsNote = `Your phone is accurate to about ${ft.toLocaleString()} ft. Make sure the crosshair is on the property.`;
+      touched = ft <= 300; // a rough fix has to be corrected by hand first
+      pm.setView([pos.coords.latitude, pos.coords.longitude], 18, { animate: false });
+      update();
+      hint.textContent = gpsNote;
+    }, () => { if (map === pm) hint.textContent = 'Couldn’t get your location. Drag the map instead.'; },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 });
+  };
+  go.onclick = () => {
+    const c = pm.getCenter();
+    checkFrom(address, { lat: c.lat, lng: c.lng, byHand: true });
+  };
+}
+
+window.movePin = function() {
+  if (!currentSearchPoint) return;
+  showPicker(lastAddress, { lat: currentSearchPoint.lat, lng: currentSearchPoint.lng, zoom: 18 }, 'Moving the pin.');
+};
 
 // ── Distance calculation (Haversine) ───────────────────
 function distanceFeet(lat1, lng1, lat2, lng2) {
@@ -415,29 +536,6 @@ function distanceFeet(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-// ── Geocode registry addresses that don't have coords ──
-async function geocodeIfNeeded(record) {
-  if (record.lat && record.lng) return record;
-  // Try to geocode the address
-  const cacheKey = 'geo_' + record.address;
-  const cached = localStorage.getItem(cacheKey);
-  if (cached) {
-    const coords = JSON.parse(cached);
-    record.lat = coords.lat;
-    record.lng = coords.lng;
-    return record;
-  }
-  try {
-    const result = await geocode(record.address);
-    if (result) {
-      record.lat = result.lat;
-      record.lng = result.lng;
-      localStorage.setItem(cacheKey, JSON.stringify({lat: result.lat, lng: result.lng}));
-    }
-  } catch(e) { /* skip */ }
-  return record;
-}
-
 // ── Run search ──────────────────────────────────────────
 window.runSearch = async function() {
   const address = document.getElementById('addressInput').value.trim();
@@ -445,6 +543,7 @@ window.runSearch = async function() {
   const btn = document.getElementById('searchBtn');
   const resultArea = document.getElementById('resultArea');
   
+  if (btn.disabled) return;
   errorMsg.classList.remove('show');
   
   if (!address) {
@@ -455,44 +554,14 @@ window.runSearch = async function() {
   
   btn.disabled = true;
   btn.innerHTML = '<span class="btn-spinner"></span>Searching...';
+  if (map) { map.remove(); map = null; }
+  currentSearchPoint = null;
   resultArea.innerHTML = '';
   
   try {
-    const point = await geocode(address);
-    if (!point) {
-      throw new Error('Address not found. Try a more specific address.');
-    }
-    currentSearchPoint = point;
-    
-    // Check all records — assumes pre-geocoded (run Admin → Geocode Registry once)
-    btn.innerHTML = '<span class="btn-spinner"></span>Checking radius...';
-    
-    const nearby = [];
-    const RADIUS = 500;
-    let skippedNoCoords = 0;
-    
-    for (const record of registry) {
-      if (!record.lat || !record.lng) {
-        skippedNoCoords++;
-        continue;
-      }
-      const dist = distanceFeet(point.lat, point.lng, record.lat, record.lng);
-      if (dist <= RADIUS) {
-        nearby.push({ ...record, distance: Math.round(dist) });
-      }
-    }
-    
-    // Sort: hypers first, then by distance
-    nearby.sort((a, b) => {
-      if (a.type !== b.type) return a.type === 'Hyper' ? -1 : 1;
-      return a.distance - b.distance;
-    });
-    
-    displayResults(address, point, nearby, skippedNoCoords);
-    
-    // Log the search
-    logSearchToSheet(address, point, nearby);
-    
+    const site = await findJobSite(address);
+    if (site.exact) checkFrom(address, site.point);
+    else showPicker(address, site.start, site.why);
   } catch(e) {
     errorMsg.textContent = e.message;
     errorMsg.classList.add('show');
@@ -502,12 +571,43 @@ window.runSearch = async function() {
   }
 };
 
-function displayResults(address, point, nearby, skippedNoCoords) {
+// Check every record against a confirmed point, show the result, log the search
+function checkFrom(address, point) {
+  const RADIUS = 500;
+  currentSearchPoint = point;
+  lastAddress = address;
+  const nearby = [], unpinned = [];
+  for (const record of registry) {
+    if (!record.lat || !record.lng) { unpinned.push(record); continue; }
+    const dist = distanceFeet(point.lat, point.lng, record.lat, record.lng);
+    if (dist <= RADIUS) nearby.push({ ...record, distance: Math.round(dist) });
+  }
+  // Sort: hypers first, then by distance
+  nearby.sort((a, b) => a.type !== b.type ? (a.type === 'Hyper' ? -1 : 1) : a.distance - b.distance);
+  displayResults(address, point, nearby, unpinnedNear(point, unpinned));
+  logSearchToSheet(address, point, nearby);
+}
+
+// Records with no pin only matter here if they're in this part of the state. "Here" = every county that
+// has a pinned record within 5 miles (so both sides of a county line count), or the counties of the
+// 10 nearest records where there are none that close. No county on file = always counted.
+function unpinnedNear(point, unpinned) {
+  if (!unpinned.length) return [];
+  const norm = c => String(c || '').trim().toLowerCase().replace(/ county$/, '');
+  const byDist = registry.filter(r => r.lat && r.lng && norm(r.county))
+    .map(r => ({ c: norm(r.county), d: distanceFeet(point.lat, point.lng, r.lat, r.lng) }))
+    .sort((a, b) => a.d - b.d);
+  const close = byDist.filter(x => x.d <= 26400);
+  const here = new Set((close.length >= 10 ? close : byDist.slice(0, 10)).map(x => x.c));
+  return unpinned.filter(r => !norm(r.county) || here.has(norm(r.county)))
+    .sort((a, b) => (a.type === 'Hyper' ? 0 : 1) - (b.type === 'Hyper' ? 0 : 1));
+}
+
+function displayResults(address, point, nearby, unpinned) {
   const resultArea = document.getElementById('resultArea');
   const hypers = nearby.filter(r => r.type === 'Hyper');
   const apiaries = nearby.filter(r => r.type === 'Apiary');
-  const skipped = skippedNoCoords || 0;
-  const checked = registry.length - skipped;
+  const skipped = unpinned.length;
 
   let html = '';
 
@@ -538,20 +638,24 @@ function displayResults(address, point, nearby, skippedNoCoords) {
     </div>`;
   }
   
-  // Coverage note — never let a clear result hide records we couldn't check
+  // Say where it was checked from, so a wrong match is easy to spot
+  html += `<div class="checked-from">Checked from: <b>${point.byHand ? 'the spot you picked on the map' : escapeHtml(point.display)}</b></div>`;
+
+  // Coverage note — never let a clear result hide nearby records we couldn't check
   if (skipped > 0) {
     html += `<div class="coverage-note">
-      <b>⚠️ ${skipped} record${skipped === 1 ? '' : 's'} could not be checked</b> — no GPS location on file, so
-      ${skipped === 1 ? 'it was' : 'they were'} left out of this search.
-      Checked ${checked.toLocaleString()} of ${registry.length.toLocaleString()}.
-      <span class="cov-fix">Fix: Admin → Re-geocode with US Census → "Missing/Low"</span>
+      <b>⚠️ ${skipped} record${skipped === 1 ? '' : 's'} in this area ${skipped === 1 ? 'has' : 'have'} no pin</b>, so
+      ${skipped === 1 ? 'it wasn’t' : 'they weren’t'} checked. Make sure your job isn’t near ${skipped === 1 ? 'it' : 'any of these'}:
+      <ul>${unpinned.map(r => `<li>${r.type === 'Hyper' ? '<b>HYPER</b> ' : ''}${escapeHtml(r.name)}, ${escapeHtml(r.address)}</li>`).join('')}</ul>
+      <span class="cov-fix">To fix: Dashboard → Fix One Address → No GPS</span>
     </div>`;
   } else {
-    html += `<div class="coverage-ok">✓ All ${registry.length.toLocaleString()} records checked — every one has a GPS location</div>`;
+    html += `<div class="coverage-ok">✓ Every record in this area has a pin and was checked</div>`;
   }
 
   // Map
   html += '<div id="map" class="show"></div>';
+  html += '<button class="log-btn" style="margin:0 0 14px" onclick="movePin()">📍 Pin in the wrong spot? Move it</button>';
   
   // Contact cards
   for (const r of nearby) {
