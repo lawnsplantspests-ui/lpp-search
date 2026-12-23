@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BeeAware">
+<meta name="theme-color" content="#0d1f13">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>Swarms — BeeAware</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--lime:#7ec850;--lime-text:#a5e07c;--dark:#0d1f13;--card:#14291a;--line:#35523d;--cream:#f5f0e8;--soft:#c3cdbf;--amber:#f0b44a}
+body{font-family:'DM Sans',-apple-system,sans-serif;background:var(--dark);color:var(--cream);min-height:100vh;line-height:1.45}
+.wrap{max-width:560px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px 60px}
+button,a{font-family:inherit}button{cursor:pointer;-webkit-appearance:none}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--lime-text);outline-offset:2px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.back{color:var(--lime-text);text-decoration:none;font-size:14px;font-weight:600;padding:11px 14px;border:1px solid var(--line);border-radius:10px}
+h1{font-family:'Bebas Neue',sans-serif;font-size:36px;letter-spacing:1px;line-height:1;font-weight:400}
+h2{font-size:17px;margin:26px 0 8px;font-weight:700}
+.log{display:block;width:100%;padding:16px;margin:14px 0;font-size:17px;font-weight:700;border:0;border-radius:12px;background:var(--lime);color:var(--dark)}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px}
+.seg button{padding:13px 6px;font-size:15px;font-weight:600;border:0;background:none;color:var(--soft)}
+.seg button[aria-pressed=true]{background:#264a30;color:#fff}
+.years{display:flex;gap:7px;flex-wrap:wrap}
+.years button{padding:11px 15px;min-height:44px;border:1px solid var(--line);border-radius:10px;background:none;color:var(--cream);font-size:14px;font-weight:600}
+.years button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:var(--dark)}
+.sum{font-size:15px;margin:14px 0 4px}.sum b{font-size:22px}
+.soft{color:var(--soft);font-size:14px}
+#map{height:300px;border-radius:14px;border:1px solid var(--line);margin-top:12px;background:#1a2620;z-index:0}
+.key{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--soft);margin-top:8px}
+.key i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+.row{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 14px;margin-top:8px;color:var(--cream);font-size:15px}
+.row .l1{display:flex;justify-content:space-between;gap:10px;font-weight:700}
+.row .l2{color:var(--soft);font-size:14px;margin-top:3px}
+.row .src{font-size:14px;margin-top:5px}
+.row.wait{border:2px solid var(--amber)}
+.amber{color:var(--amber)}
+.bar{margin-top:9px;font-size:15px}.bar div{display:flex;justify-content:space-between}
+.bar span.t{display:block;height:9px;border-radius:5px;background:#203c28;margin-top:4px;overflow:hidden}.bar span.f{display:block;height:100%;background:var(--lime);border-radius:5px}
+details{margin-top:28px;border-top:1px solid var(--line);padding-top:14px}summary{font-size:15px;font-weight:600;cursor:pointer;padding:6px 0}
+details li{margin:7px 0 0 18px;font-size:14px}
+.toast{position:fixed;bottom:24px;left:16px;right:16px;max-width:420px;margin:0 auto;background:var(--lime);color:var(--dark);padding:14px 18px;border-radius:12px;font-weight:700;font-size:15px;text-align:center;z-index:6000;display:none}.toast.show{display:block}
+.leaflet-popup-content{font-family:'DM Sans',sans-serif;font-size:14px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><a class="back" href="index.html">← Dashboard</a><a class="back" href="map.html">Live Map</a></div>
+  <h1>Swarms</h1>
+  <button class="log" id="logBtn">Log a swarm</button>
+  <p class="soft" id="state">Loading...</p>
+  <div id="main" class="hidden">
+    <div id="waiting"></div>
+    <div class="seg" style="margin-top:18px"><button id="tabList">Swarms</button><button id="tabSrc">Where from</button></div>
+    <div class="years" id="years"></div>
+    <div id="viewList">
+      <p class="sum" id="sum"></p><p class="soft" id="sum2"></p>
+      <div id="map"></div>
+      <div class="key"><span><i style="background:#7ec850"></i>Caught</span><span><i style="background:#f0b44a"></i>Waiting</span><span><i style="background:#9aa89e"></i>Gone or left</span><span><i style="background:#fff"></i>Source</span></div>
+      <div id="list"></div>
+    </div>
+    <div id="viewSrc"></div>
+    <details id="old"></details>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+// ── App password ─────────────────────────────────────────────────────────────────────────────
+// BeeAware's Google Apps Script backend only answers requests that carry the app password, checked
+// on Google's side. It is the same password as FieldPro and the LPP Log, kept in this browser under
+// the same name (same site), so a device that already unlocked those opens BeeAware without asking.
+// This is what protects the registry data. It is never written into this file,
+// because this file is public. Every request to a script.google.com backend gets it added here, so
+// no individual call site has to remember it.
+(function(){
+  var KEY='lpp_app_key';
+  function getKey(){ try{ return localStorage.getItem(KEY)||''; }catch(e){ return ''; } }
+  function ask(msg){
+    if(document.getElementById('appkey-ov')) return;
+    var ov=document.createElement('div'); ov.id='appkey-ov';
+    ov.style.cssText='position:fixed;inset:0;z-index:2147483000;background:rgba(10,14,12,.96);display:flex;align-items:flex-start;justify-content:center;padding-top:16vh;font-family:-apple-system,Segoe UI,Roboto,sans-serif';
+    ov.innerHTML='<form style="width:300px;max-width:88vw;text-align:center;color:#eee">'+
+      '<div style="font-size:20px;font-weight:700;margin-bottom:6px">App password</div>'+
+      '<div id="appkey-msg" style="font-size:13px;opacity:.8;margin-bottom:18px"></div>'+
+      '<input type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;padding:14px;font-size:18px;border-radius:10px;border:1px solid #555;background:#1b211d;color:#fff;margin-bottom:12px">'+
+      '<button style="width:100%;padding:14px;font-size:16px;font-weight:700;border:0;border-radius:10px;background:#3fa34d;color:#fff">Unlock</button></form>';
+    (document.body||document.documentElement).appendChild(ov);
+    ov.querySelector('#appkey-msg').textContent=msg||'Enter it once — this device will remember it.';
+    var f=ov.querySelector('form'), i=ov.querySelector('input'); setTimeout(function(){ i.focus(); },50);
+    f.onsubmit=function(e){ e.preventDefault(); var v=i.value.trim(); if(!v) return; try{ localStorage.setItem(KEY,v); }catch(_){} location.reload(); };
+  }
+  // Shown when the backend has paused password checks after too many wrong tries.
+  function paused(sec){
+    var min=Math.max(1,Math.ceil((Number(sec)||0)/60));
+    var msg='Too many wrong passwords were tried, so sign-in is paused for safety. Try again in about '+min+' minute'+(min===1?'':'s')+'.';
+    var old=document.getElementById('appkey-pause-msg'); if(old){ old.textContent=msg; return; }
+    var ov=document.createElement('div'); ov.id='appkey-pause';
+    ov.style.cssText='position:fixed;inset:0;z-index:2147483001;background:rgba(10,14,12,.96);display:flex;align-items:flex-start;justify-content:center;padding-top:16vh;font-family:-apple-system,Segoe UI,Roboto,sans-serif';
+    ov.innerHTML='<div style="width:300px;max-width:88vw;text-align:center;color:#eee">'+
+      '<div style="font-size:20px;font-weight:700;margin-bottom:6px">Please wait</div>'+
+      '<div id="appkey-pause-msg" style="font-size:14px;opacity:.85;margin-bottom:18px"></div>'+
+      '<button style="width:100%;padding:14px;font-size:16px;font-weight:700;border:0;border-radius:10px;background:#3fa34d;color:#fff">OK</button></div>';
+    ov.querySelector('#appkey-pause-msg').textContent=msg;
+    ov.querySelector('button').onclick=function(){ ov.remove(); };
+    (document.body||document.documentElement).appendChild(ov);
+  }
+  // A random id for this browser (shared with FieldPro and the LPP Log). A device that has unlocked
+  // once keeps working while the backend has paused password checks because of somebody else's guessing.
+  function deviceId(){
+    try{
+      var d=localStorage.getItem('lpp_device_id');
+      if(!d){ var a=new Uint8Array(16); crypto.getRandomValues(a); d=Array.prototype.map.call(a,function(x){ return ('0'+x.toString(16)).slice(-2); }).join(''); localStorage.setItem('lpp_device_id',d); }
+      return d;
+    }catch(e){ return ''; }
+  }
+  window.appKey=getKey; window.appKeyAsk=ask;
+  var GAS=/^https:\/\/script\.google\.com\/macros\//;
+  var realFetch=window.fetch.bind(window);
+  window.fetch=function(input,init){
+    var url=typeof input==='string'?input:(input&&input.url)||'';
+    if(!GAS.test(url)) return realFetch(input,init);
+    var k=getKey(), dev=deviceId();
+    if(init&&typeof init.body==='string'){
+      try{ var b=JSON.parse(init.body); if(b&&typeof b==='object'&&!Array.isArray(b)){ b.key=k; b.device=dev; init=Object.assign({},init,{body:JSON.stringify(b)}); } }catch(e){}
+    } else if(!init||!init.method||String(init.method).toUpperCase()==='GET'){
+      input=url+(url.indexOf('?')<0?'?':'&')+'key='+encodeURIComponent(k)+'&device='+encodeURIComponent(dev);
+    }
+    return realFetch(input,init).then(function(res){
+      res.clone().text().then(function(t){
+        if(t.length>300) return; // refusals are short; real data can't trip these
+        if(/"too_many_attempts"/.test(t)){ var s=0; try{ s=JSON.parse(t).retryAfter; }catch(e){} paused(s); }
+        else if(/"unauthorized"/.test(t)){ try{ localStorage.removeItem(KEY); }catch(e){} ask('That password didn’t work. Enter it again.'); }
+      }).catch(function(){});
+      return res;
+    });
+  };
+  function boot(){ if(!getKey()) ask(); }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',boot); else boot();
+})();
+</script>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="regcache.js"></script>
+<script src="swarmkit.js"></script>
+<script>
+const K = SwarmKit, esc = K.esc, $ = id => document.getElementById(id);
+const HALF_MILE = 2640;
+let raw = [], rawHives = [], registry = [], data = { swarms: [], hives: [], addresses: [] };
+let year = null, view = 'list', map = null, pins = null;
+
+const read = k => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { return []; } };
+function toast(t) { $('toast').textContent = t; $('toast').classList.add('show'); setTimeout(() => $('toast').classList.remove('show'), 3500); }
+function store() { localStorage.setItem('lpp_swarms', JSON.stringify(raw)); localStorage.setItem('lpp_hives', JSON.stringify(rawHives)); }
+
+async function load() {
+  raw = read('lpp_swarms'); rawHives = read('lpp_hives');
+  const c = await RegCache.get(); if (c) registry = c.records;
+  if (raw.length) draw();
+  await K.flush();
+  try {
+    // The registry is 5 MB, so only fetch it here if this phone has never had it
+    const get = a => fetch(K.API + '?action=' + a).then(r => r.json());
+    const [s, h, r] = await Promise.all([get('getSwarms'), get('getHives'), registry.length ? null : get('getRegistry')]);
+    if (!s.swarms || !h.hives) throw new Error('no data');
+    raw = s.swarms; rawHives = h.hives; store();
+    if (r && r.records) { registry = r.records; RegCache.set(registry); }
+    draw();
+  } catch (e) {
+    $('state').textContent = raw.length ? 'No connection. Showing what this phone had last time.' : 'Couldn’t load your swarms. Check your signal and open this page again.';
+  }
+}
+
+function openForm(rec) {
+  K.open({ registry, hives: data.hives, record: rec, onSaved: (p, how) => {
+    if (how === 'sent') { K.merge(raw, p); store(); }
+    if (p.date) year = new Date(p.date).getFullYear();
+    draw(); toast(K.savedText(how));
+  } });
+}
+$('logBtn').onclick = () => openForm();
+$('tabList').onclick = () => { view = 'list'; draw(); };
+$('tabSrc').onclick = () => { view = 'src'; draw(); };
+
+const srcText = s => !s.sourceType ? '' : s.sourceName ? `${s.sourceName} (${s.sourceType.toLowerCase()})` : s.sourceType;
+function row(s, extra) {
+  const b = document.createElement('button');
+  b.className = 'row' + (extra ? ' wait' : '');
+  const bits = [s.size, s.place && s.place.toLowerCase(), s.heard].filter(Boolean).join(', ');
+  b.innerHTML = `<div class="l1"><span>${esc(K.dateText(s))}</span><span class="${s.status === 'Waiting' ? 'amber' : ''}">${esc(s.status)}</span></div>
+    <div class="l2">${esc(s.address || 'No address')}${bits ? '<br>' + esc(bits) : ''}${s.wentTo ? '<br>Went to ' + esc(s.wentTo) + (s.later ? ', ' + esc(s.later.toLowerCase()) : '') : ''}${s.note ? '<br>' + esc(s.note) : ''}</div>
+    <div class="src">${s.sourceType ? 'From: <b>' + esc(srcText(s)) + '</b>' + (s.sourceSure ? ', ' + esc(s.sourceSure.toLowerCase()) : '') : '<span class="amber">Source not set</span>'}</div>${extra ? `<div class="src amber"><b>${extra}</b></div>` : ''}`;
+  b.onclick = () => openForm(s);
+  return b;
+}
+
+function draw() {
+  data = K.split(raw, rawHives);
+  $('main').classList.remove('hidden');
+  $('state').textContent = K.pending() ? 'Some saves are waiting for signal. They’ll send by themselves.' : '';
+  const all = data.swarms.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const years = [...new Set(all.map(s => s.year).filter(Boolean))].sort((a, b) => b - a);
+  if (year !== 'All' && !years.includes(year)) year = view === 'src' ? 'All' : years[0] || 'All';
+
+  // Waiting swarms stay on top whatever year is showing
+  const w = all.filter(s => s.status === 'Waiting');
+  $('waiting').innerHTML = w.length ? '<h2>Still waiting</h2>' : '';
+  w.forEach(s => $('waiting').appendChild(row(s, s.days >= 3 ? `${s.days} days. What happened to it?` : 'Tap when you know what happened')));
+
+  $('tabList').setAttribute('aria-pressed', view === 'list'); $('tabSrc').setAttribute('aria-pressed', view === 'src');
+  $('years').innerHTML = '';
+  for (const y of ['All', ...years]) {
+    const b = document.createElement('button'); b.textContent = y; b.setAttribute('aria-pressed', y === year);
+    b.onclick = () => { year = y; draw(); }; $('years').appendChild(b);
+  }
+  const some = year === 'All' ? all : all.filter(s => s.year === year);
+  $('viewList').classList.toggle('hidden', view !== 'list'); $('viewSrc').classList.toggle('hidden', view !== 'src');
+  if (view === 'list') drawList(some); else drawSources(some);
+
+  $('old').innerHTML = data.addresses.length ? `<summary>Old addresses from the first import (${data.addresses.length})</summary><p class="soft">They have no pin and no notes, so they aren’t counted as swarms or hives.</p><ul>${data.addresses.map(a => `<li>${esc(a.address)}</li>`).join('')}</ul>` : '';
+  $('old').classList.toggle('hidden', !data.addresses.length);
+}
+
+function drawList(some) {
+  const caught = some.filter(s => s.status === 'Caught').length;
+  $('sum').innerHTML = `<b>${some.length}</b> swarm${some.length === 1 ? '' : 's'}, <b>${caught}</b> caught`;
+  const dated = some.filter(s => !s.yearOnly && s.date).map(s => s.date).sort();
+  const md = d => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const heard = {}; some.forEach(s => { if (s.heard) heard[s.heard] = (heard[s.heard] || 0) + 1; });
+  const wint = some.filter(s => s.later === 'Made it through winter').length;
+  $('sum2').textContent = [
+    year !== 'All' && dated.length ? (dated.length > 1 ? `First ${md(dated[0])}, last ${md(dated[dated.length - 1])}.` : `On ${md(dated[0])}.`) : '',
+    Object.keys(heard).length ? 'Heard from: ' + Object.entries(heard).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k.toLowerCase()} ${n}`).join(', ') + '.' : '',
+    wint ? `${wint} made it through winter.` : ''].filter(Boolean).join(' ');
+
+  if (!map) {
+    map = L.map('map', { attributionControl: false, scrollWheelZoom: false }).setView([40.27, -76.82], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+    L.control.attribution({ prefix: false }).addAttribution('© OpenStreetMap').addTo(map);
+    pins = L.layerGroup().addTo(map);
+  }
+  map.invalidateSize(); pins.clearLayers();
+  const pts = [];
+  for (const s of some) {
+    if (!s.lat) continue;
+    pts.push([s.lat, s.lng]);
+    if (s.sourceLat) {
+      const to = [Number(s.sourceLat), Number(s.sourceLng)]; pts.push(to);
+      L.polyline([[s.lat, s.lng], to], { color: '#111', weight: 3, dashArray: s.sourceSure === 'Sure' ? null : '5 6' }).addTo(pins);
+      L.circleMarker(to, { radius: 7, color: '#111', weight: 2.5, fillColor: '#fff', fillOpacity: 1 }).bindPopup(esc(s.sourceName)).addTo(pins);
+    }
+    L.circleMarker([s.lat, s.lng], { radius: 9, color: '#111', weight: 2, fillOpacity: 1, fillColor: s.status === 'Caught' ? '#7ec850' : s.status === 'Waiting' ? '#f0b44a' : '#9aa89e' })
+      .bindPopup(`<b>${esc(K.dateText(s))}</b><br>${esc(s.address)}<br>${esc(srcText(s) || 'Source not set')}`).addTo(pins);
+  }
+  if (pts.length) map.fitBounds(pts, { padding: [28, 28], maxZoom: 15 });
+  $('list').innerHTML = some.length ? '' : '<p class="soft" style="margin-top:12px">No swarms this year yet.</p>';
+  some.filter(s => s.status !== 'Waiting').forEach(s => $('list').appendChild(row(s)));
+}
+
+function drawSources(some) {
+  const box = $('viewSrc'); box.innerHTML = '';
+  const add = h => { const d = document.createElement('div'); d.innerHTML = h; box.appendChild(d); return d; };
+  const n = {}; some.forEach(s => { const k = s.sourceType || 'Not set yet'; n[k] = (n[k] || 0) + 1; });
+  add(`<h2>Where ${year === 'All' ? 'all' : year} swarms came from</h2>` + [...K.SOURCES, 'Not set yet'].filter(k => n[k]).map(k =>
+    `<div class="bar"><div><span>${esc(k)}</span><b>${n[k]}</b></div><span class="t"><span class="f" style="width:${Math.round(n[k] / some.length * 100)}%${k === 'Not set yet' ? ';background:#93a093' : ''}"></span></span></div>`).join(''));
+
+  const src = K.bySource(some);
+  add('<h2>By source</h2>' + (src.length ? '' : '<p class="soft">Nothing yet. Open a swarm and pick where you think it came from. Sources with more than one swarm rise to the top.</p>'));
+  for (const g of src) {
+    const sure = g.list.filter(s => s.sourceSure === 'Sure').length;
+    const ys = [...new Set(g.list.map(s => s.year))].sort().join(', ');
+    add(`<div class="row"><div class="l1"><span>${esc(g.name)}</span><span class="${g.list.length > 1 ? 'amber' : ''}">${g.list.length} swarm${g.list.length > 1 ? 's' : ''}</span></div><div class="l2">${esc(g.type)}, ${ys}. ${sure ? `Sure on ${sure} of ${g.list.length}.` : g.list.length > 1 ? 'All best guesses.' : 'Best guess.'}</div></div>`);
+  }
+
+  // Clues: hives with more than one unexplained swarm close by. Shown as a clue, never saved as a source.
+  const open = some.filter(s => s.lat && (!s.sourceType || s.sourceType === "Don't know"));
+  const all = K.places(registry, data.hives), near = new Map(); let none = 0;
+  for (const s of open) {
+    const c = K.closeTo(s.lat, s.lng, all, HALF_MILE);
+    if (!c.length) none++;
+    for (const p of c) {
+      const k = p.name + p.lat.toFixed(3) + p.lng.toFixed(3);
+      if (!near.has(k)) near.set(k, { p, list: [] });
+      near.get(k).list.push({ s, ft: p.ft });
+    }
+  }
+  const multi = [...near.values()].filter(x => x.list.length > 1).sort((a, b) => b.list.length - a.list.length);
+  if (open.length) {
+    add(`<h2>Clues for the ones not set</h2><p class="soft">Hives with more than one of these swarms within half a mile. Being close isn’t proof.</p>`);
+    if (!multi.length) add('<p style="margin-top:8px">No hive has more than one close by.</p>');
+    multi.slice(0, 10).forEach(x => add(`<div class="row"><div class="l1"><span>${esc(x.p.name)}</span><span>${x.list.length} close by</span></div><div class="l2">${esc(x.p.type)}. ${x.list.map(o => `${o.s.year}: ${K.far(o.ft)}`).join(', ')}</div></div>`));
+    if (none) add(`<p style="margin-top:12px"><b>${none} of ${open.length}</b> had no hive on your map within half a mile. Those could be feral colonies, or hives nobody has registered.</p>`);
+  }
+}
+load();
+</script>
+</body>
+</html>

@@ -328,45 +328,6 @@ body.placing .layer-toggles,body.placing .county-filter,body.placing .stats-over
   </div>
 </div>
 
-<!-- Swarm dialog -->
-<div class="dialog-bg" id="swarmDialog">
-  <div class="dialog">
-    <div class="dialog-title">🍯 Log Swarm</div>
-    <div class="dialog-sub">A temporary cluster — no comb
-      · <a href="#" onclick="openWhich();return false;" style="color:#5ba8e8;text-decoration:none">sure it's not a colony?</a></div>
-
-    <div class="form-group">
-      <label>Location Source</label>
-      <div class="location-source">
-        <button class="source-btn active" id="srcGPS" onclick="setLocSource('gps')">📍 Me</button>
-        <button class="source-btn" id="srcPin" onclick="startSwarmPinPlacement()">🗺️ Pin</button>
-        <button class="source-btn" id="srcManual" onclick="setLocSource('manual')">✍️ Address</button>
-      </div>
-      <div class="coords-display" id="swarmCoords">No location set</div>
-      <input type="text" id="swarmAddress" placeholder="123 Main St, Harrisburg PA" class="hidden">
-    </div>
-
-    <div class="form-group">
-      <label>Status</label>
-      <select id="swarmStatus">
-        <option value="Active">🟢 Active — Still there</option>
-        <option value="Retrieved">✅ Retrieved — Captured/relocated</option>
-        <option value="Gone">⚪ Gone — No longer present</option>
-      </select>
-    </div>
-
-    <div class="form-group">
-      <label>Notes</label>
-      <textarea id="swarmNotes" placeholder="Size, location specifics (tree branch, fence post), customer name, etc."></textarea>
-    </div>
-
-    <div class="dialog-actions">
-      <button class="btn-cancel" onclick="closeSwarmDialog()">Cancel</button>
-      <button class="btn-save" onclick="saveSwarm()" id="saveSwarmBtn">Save Swarm</button>
-    </div>
-  </div>
-</div>
-
 <!-- Hive dialog -->
 <div class="dialog-bg" id="hiveDialog">
   <div class="dialog">
@@ -493,6 +454,7 @@ body.placing .layer-toggles,body.placing .county-filter,body.placing .stats-over
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="regcache.js"></script>
+<script src="swarmkit.js"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -524,16 +486,13 @@ let layers = { apiary: null, hyper: null, swarm: null, hive: null };
 let visible = { apiary: true, hyper: true, swarm: true, hive: true };
 let registry = [];
 let sinceSpan = null;           // first/newest 'registered since' year in the data
-let swarms = [];
+let rawSwarms = [], rawHives = [];   // exactly as the Sheet has them
+let swarms = [];                      // sorted out for the map by SwarmKit.split
 let hives = [];
-let locSource = 'gps';
-let dialogLat = null;
-let dialogLng = null;
-let dialogAddress = '';
 
 // Hive/swarm placement + base layers
 let placing = false;
-let placeContext = 'hive';   // 'hive' | 'swarm' | 'move'
+let placeContext = 'hive';   // 'hive' | 'move'
 let placedMarker = null;
 let moveKind = null;         // 'hive' | 'swarm' — what's being relocated
 let editingMoveId = null;    // id (sheet row) of the record being moved
@@ -575,9 +534,9 @@ async function loadData() {
     const cachedReg = await RegCache.get();
     if (cachedReg) registry = cachedReg.records;
     const cachedSw = localStorage.getItem('lpp_swarms');
-    if (cachedSw) swarms = JSON.parse(cachedSw);
+    if (cachedSw) rawSwarms = JSON.parse(cachedSw);
     const cachedHv = localStorage.getItem('lpp_hives');
-    if (cachedHv) hives = JSON.parse(cachedHv);
+    if (cachedHv) rawHives = JSON.parse(cachedHv);
 
     // Refresh from server
     const res = await fetch(SHEETS_API + '?action=getAll');
@@ -587,22 +546,30 @@ async function loadData() {
       RegCache.set(registry);
     }
     if (data.swarms) {
-      swarms = data.swarms;
-      localStorage.setItem('lpp_swarms', JSON.stringify(swarms));
+      rawSwarms = data.swarms;
     }
     if (data.hives) {
-      hives = data.hives;
-      localStorage.setItem('lpp_hives', JSON.stringify(hives));
+      rawHives = data.hives;
     }
+    saveRaw();
   } catch(e) {
     console.error('Load failed:', e);
   }
+  sortRecords();
 
-  // Re-add any unsent field logs so their pins stay visible until they send
-  for (const p of getOutbox()) {
-    if (p.action === 'addSwarm') swarms.unshift({ ...p });
-    if (p.action === 'addHive')  hives.unshift({ ...p });
-  }
+}
+
+function saveRaw() {
+  localStorage.setItem('lpp_swarms', JSON.stringify(rawSwarms));
+  localStorage.setItem('lpp_hives', JSON.stringify(rawHives));
+}
+
+// Swarms, unregistered hives and old addresses all sit in the Swarms tab; this puts each where it belongs.
+// Saves still waiting on the phone are included, so their pins stay up until they send.
+function sortRecords() {
+  const s = SwarmKit.split(rawSwarms, rawHives);
+  swarms = s.swarms;
+  hives = getOutbox().filter(p => p.action === 'addHive' && !rawHives.some(h => h.date === p.date)).concat(s.hives);
 }
 
 // Build the county dropdown from every record/swarm/hive in the data.
@@ -785,9 +752,8 @@ function makeCluster(type) {
 function makeMarker(lat, lng, type, data) {
   const colors = { apiary: '#e8a020', hyper: '#c0392b', swarm: '#7ec850', hive: '#9333ea' };
   const icons  = { apiary: '🐝', hyper: '!', swarm: '🍯', hive: '⬢' };
-  // Finished swarms/hives (Retrieved/Removed/Gone) show dimmed so the map
-  // reads what's actually active at a glance
-  const dim = (type === 'swarm' || type === 'hive') && data.status && data.status !== 'Active';
+  // Swarms that got away and hives that are gone show dimmed
+  const dim = type === 'swarm' ? (data.status === 'Gone' || data.status === 'Left it') : type === 'hive' && data.status && data.status !== 'Active';
   const icon = L.divIcon({
     className: 'custom-pin',
     html: `<div style="background:${colors[type]};width:26px;height:26px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;font-weight:700;opacity:${dim ? 0.45 : 1}">${icons[type]}</div>`,
@@ -801,58 +767,30 @@ function makeMarker(lat, lng, type, data) {
 
 function buildPopup(type, d) {
   if (type === 'swarm') {
-    const date = d.date ? new Date(d.date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : 'Unknown';
-    const statusColor = d.status === 'Active' ? '#7ec850' : d.status === 'Retrieved' ? '#3a8dde' : 'rgba(245,240,232,0.5)';
-    
-    // Find nearby apiaries (likely source)
-    const nearby = registry.filter(r => 
-      r.type === 'Apiary' && r.lat && r.lng &&
-      distanceFeet(d.lat, d.lng, r.lat, r.lng) <= 10560 // 2 miles
-    ).map(r => ({...r, dist: Math.round(distanceFeet(d.lat, d.lng, r.lat, r.lng))}))
-    .sort((a,b) => a.dist - b.dist).slice(0, 3);
-    
-    let sourcesHtml = '';
-    if (nearby.length > 0) {
-      sourcesHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(126,200,80,0.2)"><div style="font-size:10px;color:var(--lime);font-weight:700;letter-spacing:0.5px;text-transform:uppercase;margin-bottom:4px">Likely Sources</div>';
-      for (const r of nearby) {
-        const milesAway = (r.dist/5280).toFixed(2);
-        const phone = r.phoneDay ? `<br><a href="tel:${r.phoneDay.replace(/[^0-9]/g,'')}" style="color:#7ec850">${r.phoneDay}</a>` : '';
-        sourcesHtml += `<div style="font-size:11px;margin:3px 0;color:rgba(245,240,232,0.85)">📍 ${escapeHtml(r.name)} <span style="color:rgba(245,240,232,0.5)">(${milesAway} mi)</span>${phone}</div>`;
-      }
-      sourcesHtml += '</div>';
-    }
-    
-    const moveLink = (isAdmin && d.id)
-      ? `<br><a href="#" onclick="startSwarmMove(${d.id});return false;" style="display:inline-block;margin-top:6px;font-size:11px;color:#7ec850;text-decoration:none;padding:3px 8px;border:1px solid rgba(126,200,80,0.4);border-radius:6px">🗺️ Move / Fix Location</a>`
-      : '';
-    // One-tap status updates (any logged-in user — the crew closes out swarms)
-    let statusBtns = '';
-    if (d.id) {
-      const sb = (label, s, color) => `<a href="#" onclick="setSwarmStatus(${d.id},'${s}');return false;" style="display:inline-block;font-size:11px;color:${color};text-decoration:none;padding:3px 8px;border:1px solid ${color};border-radius:6px;opacity:0.9">${label}</a>`;
-      const opts = [];
-      if (d.status !== 'Retrieved') opts.push(sb('✅ Retrieved', 'Retrieved', '#5ba8e8'));
-      if (d.status !== 'Gone')      opts.push(sb('⚪ Gone', 'Gone', '#9aa89e'));
-      if (d.status !== 'Active')    opts.push(sb('🟢 Active', 'Active', '#7ec850'));
-      statusBtns = `<div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap">${opts.join('')}</div>`;
-    }
-    return `<b>🍯 Swarm</b><br>
-      📅 ${date}<br>
-      📍 ${escapeHtml(d.address || 'GPS only')}<br>
-      <span style="color:${statusColor}">● ${d.status}</span>
-      ${d.notes ? `<br><i style="color:rgba(245,240,232,0.7);font-size:12px">"${escapeHtml(d.notes)}"</i>` : ''}
-      <br><span style="font-size:10px;color:rgba(245,240,232,0.4)">Logged by ${escapeHtml(d.loggedBy)}</span>${statusBtns}${moveLink}
-      ${sourcesHtml}`;
+    const near = SwarmKit.closeTo(d.lat, d.lng, SwarmKit.places(registry, hives), 10560).slice(0, 3);
+    const nearHtml = d.sourceType ? '' : `<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(126,200,80,0.2);font-size:12px"><b>Closest hives</b>${
+      near.length ? near.map(p => `<div style="margin:3px 0">${escapeHtml(p.name)}, ${SwarmKit.far(p.ft)}</div>`).join('') : '<div>None on the map within 2 miles</div>'}</div>`;
+    const from = d.sourceType
+      ? `<br>From: <b>${escapeHtml(d.sourceName || d.sourceType)}</b>${d.sourceName ? ` (${escapeHtml(d.sourceType.toLowerCase())})` : ''}${d.sourceSure ? `<br><span style="font-size:12px">${escapeHtml(d.sourceSure)}</span>` : ''}` : '';
+    const key = d.uid || d.id;
+    return `<b>🍯 Swarm: ${escapeHtml(d.status)}</b><br>
+      📅 ${SwarmKit.dateText(d)}<br>
+      📍 ${escapeHtml(d.address || 'GPS only')}${from}
+      ${d.wentTo ? `<br>Went to: ${escapeHtml(d.wentTo)}${d.later ? `, ${escapeHtml(d.later.toLowerCase())}` : ''}` : ''}
+      ${d.note ? `<br><i style="color:rgba(245,240,232,0.8);font-size:12px">"${escapeHtml(d.note)}"</i>` : ''}
+      ${key ? `<br><a href="#" onclick="editSwarm('${escapeHtml(key)}');return false;" style="display:inline-block;margin-top:8px;font-size:13px;font-weight:600;color:#0d1f13;background:#7ec850;text-decoration:none;padding:8px 14px;border-radius:8px">${d.sourceType ? 'Edit' : 'Add details and source'}</a>` : ''}
+      ${nearHtml}`;
   }
 
   if (type === 'hive') {
     const date = d.date ? new Date(d.date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}) : 'Unknown';
     const statusColor = d.status === 'Active' ? '#7ec850' : d.status === 'Removed' ? '#3a8dde' : 'rgba(245,240,232,0.5)';
     const moveLink = (isAdmin && d.id)
-      ? `<br><a href="#" onclick="startHiveMove(${d.id});return false;" style="display:inline-block;margin-top:6px;font-size:11px;color:#c084fc;text-decoration:none;padding:3px 8px;border:1px solid rgba(147,51,234,0.4);border-radius:6px">🗺️ Move / Fix Location</a>`
+      ? `<br><a href="#" onclick="startHiveMove('${d.id}');return false;" style="display:inline-block;margin-top:6px;font-size:11px;color:#c084fc;text-decoration:none;padding:3px 8px;border:1px solid rgba(147,51,234,0.4);border-radius:6px">🗺️ Move / Fix Location</a>`
       : '';
     let statusBtns = '';
     if (d.id) {
-      const sb = (label, s, color) => `<a href="#" onclick="setHiveStatus(${d.id},'${s}');return false;" style="display:inline-block;font-size:11px;color:${color};text-decoration:none;padding:3px 8px;border:1px solid ${color};border-radius:6px;opacity:0.9">${label}</a>`;
+      const sb = (label, s, color) => `<a href="#" onclick="setHiveStatus('${d.id}','${s}');return false;" style="display:inline-block;font-size:11px;color:${color};text-decoration:none;padding:3px 8px;border:1px solid ${color};border-radius:6px;opacity:0.9">${label}</a>`;
       const opts = [];
       if (d.status !== 'Removed') opts.push(sb('✅ Removed', 'Removed', '#5ba8e8'));
       if (d.status !== 'Gone')    opts.push(sb('⚪ Gone', 'Gone', '#9aa89e'));
@@ -973,122 +911,21 @@ window.onCountyChange = function() {
   renderAllLayers();
 };
 
-// ── Swarm dialog ───────────────────────────────────────
-window.openSwarmDialog = function() {
-  document.getElementById('swarmDialog').classList.add('show');
-  setLocSource('gps');
-  document.getElementById('swarmNotes').value = '';
-  document.getElementById('swarmStatus').value = 'Active';
-  document.getElementById('swarmAddress').value = '';
-};
-
-window.closeSwarmDialog = function() {
-  document.getElementById('swarmDialog').classList.remove('show');
-};
-
-window.setLocSource = function(src) {
-  locSource = src;
-  document.getElementById('srcGPS').classList.toggle('active', src === 'gps');
-  document.getElementById('srcPin').classList.toggle('active', src === 'pin');
-  document.getElementById('srcManual').classList.toggle('active', src === 'manual');
-  document.getElementById('swarmAddress').classList.toggle('hidden', src !== 'manual');
-
-  if (src === 'gps') {
-    if (userLat) {
-      dialogLat = userLat;
-      dialogLng = userLng;
-      dialogAddress = `GPS: ${userLat.toFixed(6)}, ${userLng.toFixed(6)}`;
-      document.getElementById('swarmCoords').textContent = dialogAddress;
-    } else {
-      document.getElementById('swarmCoords').textContent = 'Waiting for GPS...';
-    }
-  } else if (src === 'pin') {
-    // Coords come from a pin the user dropped on the map (see confirmSwarmPin)
-    if (dialogLat != null) {
-      dialogAddress = `Pinned: ${dialogLat.toFixed(6)}, ${dialogLng.toFixed(6)}`;
-      document.getElementById('swarmCoords').textContent = dialogAddress;
-    } else {
-      document.getElementById('swarmCoords').textContent = 'Tap "Pin" to place on the map';
-    }
-  } else {
-    document.getElementById('swarmCoords').textContent = 'Type address below';
-    dialogLat = null;
-    dialogLng = null;
-  }
-};
-
-window.saveSwarm = async function() {
-  const btn = document.getElementById('saveSwarmBtn');
-  const status = document.getElementById('swarmStatus').value;
-  const notes = document.getElementById('swarmNotes').value.trim();
-  const manualAddr = document.getElementById('swarmAddress').value.trim();
-  
-  let lat = dialogLat, lng = dialogLng, addr = dialogAddress;
-  
-  if (locSource === 'manual') {
-    if (!manualAddr) { alert('Please enter an address'); return; }
-    btn.disabled = true;
-    btn.innerHTML = '<span class="btn-spinner"></span>Geocoding...';
-    try {
-      const url = 'https://nominatim.openstreetmap.org/search?format=json&q=' + encodeURIComponent(manualAddr) + '&limit=1&countrycodes=us';
-      const res = await fetch(url);
-      const results = await res.json();
-      if (!results || results.length === 0) {
-        btn.disabled = false; btn.innerHTML = 'Save Swarm';
-        alert('Address not found. Try a more specific address or use GPS.');
-        return;
-      }
-      lat = parseFloat(results[0].lat);
-      lng = parseFloat(results[0].lon);
-      addr = manualAddr;
-    } catch(e) {
-      btn.disabled = false; btn.innerHTML = 'Save Swarm';
-      alert('Geocoding failed: ' + e.message);
-      return;
-    }
-  }
-  
-  if (!lat || !lng) { alert('No location set'); return; }
-  
-  btn.disabled = true;
-  btn.innerHTML = '<span class="btn-spinner"></span>Saving...';
-  
-  const localUser = JSON.parse(localStorage.getItem('lpp_user') || '{}');
-  
-  // Find likely sources
-  const nearby = registry.filter(r => 
-    r.type === 'Apiary' && r.lat && r.lng &&
-    distanceFeet(lat, lng, r.lat, r.lng) <= 10560
-  ).map(r => r.name).slice(0, 5);
-  
-  const payload = {
-    action: 'addSwarm',
-    date: new Date().toISOString(),
-    address: addr,
-    lat: lat, lng: lng,
-    status: status,
-    notes: notes,
-    loggedBy: localUser.name || currentUser.email,
-    loggedByEmail: currentUser.email,
-    likelySource: nearby.join('; ')
-  };
-  const ok = await postToSheet(payload);
-
-  // Add to local list immediately (no-cors means we don't get a response either way)
-  swarms.unshift({
-    date: payload.date,
-    address: addr, lat: lat, lng: lng, status: status, notes: notes,
-    loggedBy: payload.loggedBy,
-    loggedByEmail: payload.loggedByEmail,
-    likelySource: payload.likelySource
-  });
-  localStorage.setItem('lpp_swarms', JSON.stringify(swarms));
-  renderAllLayers();
-
-  closeSwarmDialog();
-  showToast(ok ? '✓ Swarm logged' : '📴 No signal — saved on phone, will auto-send');
-  btn.disabled = false;
-  btn.innerHTML = 'Save Swarm';
+// ── Swarm form (swarmkit.js) ────────────────────────────
+function swarmForm(extra) {
+  map.closePopup();
+  SwarmKit.open({ registry, hives, onWhich: () => openWhich(), onSaved: (p, how) => {
+    SwarmKit.merge(rawSwarms, p);
+    if (how === 'sent') saveRaw();
+    sortRecords();
+    renderAllLayers();
+    showToast(SwarmKit.savedText(how));
+  }, ...extra });
+}
+window.openSwarmDialog = function() { swarmForm(userLat ? { lat: userLat, lng: userLng, address: '' } : {}); };
+window.editSwarm = function(key) {
+  const rec = swarms.find(s => s.uid === key || String(s.id) === String(key));
+  if (rec) swarmForm({ record: rec });
 };
 
 // ── Satellite base layer ───────────────────────────────
@@ -1141,22 +978,8 @@ function updatePlaceDistance() {
   setPlaceBanner('Drag the pin to fine-tune' + d);
 }
 
-function swarmDropIcon() {
-  return L.divIcon({
-    className: 'custom-pin',
-    html: `<div style="background:#7ec850;width:32px;height:32px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 3px 12px rgba(0,0,0,0.7);display:flex;align-items:center;justify-content:center">
-             <span style="transform:rotate(45deg);font-size:14px">🍯</span>
-           </div>`,
-    iconSize: [32, 32], iconAnchor: [16, 30]
-  });
-}
-
-// Shared placement flow for both unregistered hives and swarms
+// Placement flow for unregistered hives
 window.startHivePlacement = function() { startPlacement('hive'); };
-window.startSwarmPinPlacement = function() {
-  document.getElementById('swarmDialog').classList.remove('show'); // keep entered notes/status
-  startPlacement('swarm');
-};
 
 function startPlacement(context) {
   placeContext = context;
@@ -1167,33 +990,19 @@ function startPlacement(context) {
   satBeforePlacement = satOn;
   toggleSatellite(true); // imagery makes the hive/structure visible
   document.getElementById('crosshair').classList.add('show');
-  setPlaceBanner(context === 'swarm'
-    ? 'Pan the map so the crosshair sits on the swarm, then tap Drop Pin'
-    : 'Pan the map so the crosshair sits on the colony, then tap Drop Pin');
+  setPlaceBanner('Pan the map so the crosshair sits on the colony, then tap Drop Pin');
   showPlaceBar('✓ Drop Pin', dropPin);
 }
 
 window.dropPin = function() {
   const c = map.getCenter();
   document.getElementById('crosshair').classList.remove('show');
-  const icon = placeContext === 'swarm' ? swarmDropIcon() : hiveDropIcon();
+  const icon = hiveDropIcon();
   placedMarker = L.marker(c, { draggable: true, icon, zIndexOffset: 1500 }).addTo(map);
   placedMarker.on('drag', updatePlaceDistance);
   placedMarker.on('dragend', updatePlaceDistance);
   updatePlaceDistance();
-  if (placeContext === 'swarm') showPlaceBar('✓ Use This Spot', confirmSwarmPin);
-  else showPlaceBar('✓ Save Colony', openHiveDetails);
-};
-
-// Swarm: take the dropped pin's coords back into the swarm dialog
-window.confirmSwarmPin = function() {
-  if (!placedMarker) return;
-  const ll = placedMarker.getLatLng();
-  dialogLat = ll.lat;
-  dialogLng = ll.lng;
-  teardownPlacement();
-  document.getElementById('swarmDialog').classList.add('show');
-  setLocSource('pin');
+  showPlaceBar('✓ Save Colony', openHiveDetails);
 };
 
 function teardownPlacement() {
@@ -1207,12 +1016,10 @@ function teardownPlacement() {
 }
 
 window.cancelPlacement = function() {
-  const wasSwarm = (placeContext === 'swarm');
   moveKind = null;
   editingMoveId = null;
   editingMoveAddr = '';
   teardownPlacement();
-  if (wasSwarm) document.getElementById('swarmDialog').classList.add('show'); // back to the form
 };
 
 // ── Quick Add floating menu ────────────────────────────
@@ -1238,17 +1045,14 @@ window.quickAdd = function(kind) {
 // ── "Which is it?" field guide ─────────────────────────
 window.openWhich = function() {
   // Remember what was open so Close returns you there instead of dumping you out
-  whichCameFrom = document.getElementById('swarmDialog').classList.contains('show') ? 'swarm'
-                : document.getElementById('hiveDialog').classList.contains('show') ? 'hive' : null;
-  document.getElementById('swarmDialog').classList.remove('show');
+  whichCameFrom = document.getElementById('hiveDialog').classList.contains('show') ? 'hive' : null;
   document.getElementById('hiveDialog').classList.remove('show');
   document.getElementById('whichDialog').classList.add('show');
 };
 
 window.closeWhich = function() {
   document.getElementById('whichDialog').classList.remove('show');
-  if (whichCameFrom === 'swarm') document.getElementById('swarmDialog').classList.add('show');
-  else if (whichCameFrom === 'hive') document.getElementById('hiveDialog').classList.add('show');
+  if (whichCameFrom === 'hive') document.getElementById('hiveDialog').classList.add('show');
   whichCameFrom = null;
 };
 
@@ -1262,17 +1066,20 @@ window.fromWhich = function(kind) {
     openSwarmDialog();
   } else {
     if (wasMidHive) { document.getElementById('hiveDialog').classList.add('show'); return; }
-    closeSwarmDialog();
     startHivePlacement();
   }
 };
 
-// ── Move an existing hive or swarm (admin) ─────────────
+// ── Move an existing hive (admin) ──────────────────────
+// (Swarms are moved in their own form.) An id like 's12' is a hive kept in row 12 of the Swarms tab.
+const inSwarmTab = id => /^s\d+$/.test(String(id));
+const rowOf = id => Number(String(id).replace(/^s/, ''));
+const rawHive = id => (inSwarmTab(id) ? rawSwarms : rawHives).find(x => x.id === rowOf(id));
 window.startHiveMove  = function(id) { startMove('hive', id); };
-window.startSwarmMove = function(id) { startMove('swarm', id); };
+
 
 function startMove(kind, id) {
-  const rec = (kind === 'hive' ? hives : swarms).find(x => x.id === id);
+  const rec = hives.find(x => String(x.id) === String(id));
   if (!rec || rec.lat == null || rec.lng == null) { showToast('Record not found'); return; }
   map.closePopup();
   moveKind = kind;
@@ -1285,7 +1092,7 @@ function startMove(kind, id) {
   toggleSatellite(true);
   map.setView([rec.lat, rec.lng], Math.max(map.getZoom(), 18));
   // Drop a draggable pin on its current spot so you can nudge it to the right place
-  const icon = kind === 'hive' ? hiveDropIcon() : swarmDropIcon();
+  const icon = hiveDropIcon();
   placedMarker = L.marker([rec.lat, rec.lng], { draggable: true, icon, zIndexOffset: 1500 }).addTo(map);
   placedMarker.on('drag', updatePlaceDistance);
   placedMarker.on('dragend', updatePlaceDistance);
@@ -1301,18 +1108,17 @@ window.saveMove = async function() {
   const isGps = editingMoveAddr === '' || /^gps:/i.test(editingMoveAddr) ||
                 /^pinned:/i.test(editingMoveAddr) || /^-?\d+\.\d+,\s*-?\d+\.\d+/.test(editingMoveAddr);
   const newAddr = isGps ? ('GPS: ' + ll.lat.toFixed(6) + ', ' + ll.lng.toFixed(6)) : editingMoveAddr;
-  const action = moveKind === 'hive' ? 'updateHive' : 'updateSwarm';
+  const action = inSwarmTab(editingMoveId) ? 'updateSwarm' : 'updateHive';
 
   btn.disabled = true;
   btn.innerHTML = '<span class="btn-spinner"></span>Saving...';
 
-  const ok = await postToSheet({ action, id: editingMoveId, lat: ll.lat, lng: ll.lng, address: newAddr });
+  const ok = await postToSheet({ action, id: rowOf(editingMoveId), lat: ll.lat, lng: ll.lng, address: newAddr });
 
-  // Update local copy immediately (no-cors gives no readable response)
-  const list = moveKind === 'hive' ? hives : swarms;
-  const rec = list.find(x => x.id === editingMoveId);
+  const rec = rawHive(editingMoveId);
   if (rec) { rec.lat = ll.lat; rec.lng = ll.lng; rec.address = newAddr; }
-  localStorage.setItem(moveKind === 'hive' ? 'lpp_hives' : 'lpp_swarms', JSON.stringify(list));
+  saveRaw();
+  sortRecords();
 
   moveKind = null;
   editingMoveId = null;
@@ -1374,8 +1180,8 @@ window.saveHive = async function() {
 
   const ok = await postToSheet({ action: 'addHive', ...rec });
 
-  hives.unshift(rec);
-  localStorage.setItem('lpp_hives', JSON.stringify(hives));
+  if (ok) { rawHives.unshift(rec); saveRaw(); }
+  sortRecords();
 
   // Tear down placement and render the real marker
   if (placedMarker) { map.removeLayer(placedMarker); placedMarker = null; }
@@ -1392,63 +1198,32 @@ window.saveHive = async function() {
 };
 
 // ── One-tap status updates from pin popups ─────────────
-async function setRecStatus(kind, id, status) {
-  const list = kind === 'swarm' ? swarms : hives;
-  const rec = list.find(x => x.id === id);
+window.setHiveStatus = async function(id, status) {
+  const rec = rawHive(id);
   if (!rec) { showToast('Record not found'); return; }
   map.closePopup();
+  const ok = await postToSheet({ action: inSwarmTab(id) ? 'updateSwarm' : 'updateHive', id: rowOf(id), status: status });
   rec.status = status;
-  localStorage.setItem(kind === 'swarm' ? 'lpp_swarms' : 'lpp_hives', JSON.stringify(list));
+  saveRaw();
+  sortRecords();
   renderAllLayers();
-  const ok = await postToSheet({ action: kind === 'swarm' ? 'updateSwarm' : 'updateHive', id: id, status: status });
   showToast(ok ? `✓ Marked ${status}` : '📴 No signal — saved on phone, will auto-send');
-}
-window.setSwarmStatus = function(id, status) { setRecStatus('swarm', id, status); };
-window.setHiveStatus  = function(id, status) { setRecStatus('hive', id, status); };
+};
 
 // ── Field-save protection (offline outbox) ─────────────
-// no-cors POSTs can silently fail in dead zones. Any save that can't reach
-// the Sheet is queued on the phone and auto-resent when signal returns.
-const OUTBOX_KEY = 'lpp_outbox';
-function getOutbox() { try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(e) { return []; } }
-function setOutbox(q) { localStorage.setItem(OUTBOX_KEY, JSON.stringify(q)); }
+// Saves that can't reach the Sheet wait on the phone and send themselves when signal returns.
+// The queue lives in swarmkit.js so every page sends it the same way, one at a time.
+const getOutbox = () => { try { return JSON.parse(localStorage.getItem('lpp_outbox') || '[]'); } catch(e) { return []; } };
 
-// Returns true if the POST went out, false if it was queued for later
-async function postToSheet(payload) {
-  if (!navigator.onLine) { queueOutbox(payload); return false; }
-  try {
-    await fetch(SHEETS_API, { method: 'POST', mode: 'no-cors', body: JSON.stringify(payload) });
-    return true;
-  } catch(e) {
-    queueOutbox(payload);
-    return false;
-  }
-}
-
-function queueOutbox(payload) {
-  const q = getOutbox();
-  q.push(payload);
-  setOutbox(q);
-}
+// Returns true if the Sheet confirmed it, false if it's waiting on the phone
+async function postToSheet(payload) { return (await SwarmKit.send(payload)) === 'sent'; }
 
 async function flushOutbox() {
-  let q = getOutbox();
-  if (q.length === 0 || !navigator.onLine) return;
-  const remaining = [];
-  let sent = 0;
-  for (const p of q) {
-    try {
-      await fetch(SHEETS_API, { method: 'POST', mode: 'no-cors', body: JSON.stringify(p) });
-      sent++;
-    } catch(e) {
-      remaining.push(p);
-    }
-  }
-  setOutbox(remaining);
+  const before = getOutbox().length;
+  await SwarmKit.flush();
+  const sent = before - getOutbox().length;
   if (sent > 0) showToast(`✓ Sent ${sent} saved log${sent > 1 ? 's' : ''} from your phone`);
 }
-
-window.addEventListener('online', flushOutbox);
 
 // ── Spot check: nearest bees/hypers to any point ────────
 function nearestIn(arr, lat, lng) {
@@ -1467,7 +1242,7 @@ window.spotCheck = function(lat, lng) {
   const ap = nearestIn(registry.filter(r => r.type === 'Apiary'), lat, lng);
   const hy = nearestIn(registry.filter(r => r.type === 'Hyper'), lat, lng);
   const hv = nearestIn(hives, lat, lng);
-  const sw = nearestIn(swarms.filter(s => s.status === 'Active'), lat, lng);
+  const sw = nearestIn(swarms.filter(s => s.status === 'Waiting'), lat, lng);
 
   const line = (icon, label, hit, dangerColor) => {
     if (!hit) return `<div style="margin:3px 0;color:rgba(245,240,232,0.4);font-size:12px">${icon} ${label}: none on record</div>`;
@@ -1483,7 +1258,7 @@ window.spotCheck = function(lat, lng) {
       ${line('🐝', 'Apiary', ap, '#e8a020')}
       ${line('⚠️', 'Hyper', hy, '#e74c3c')}
       ${line('⬢', 'Unreg. hive', hv, '#c084fc')}
-      ${line('🍯', 'Active swarm', sw, '#7ec850')}
+      ${line('🍯', 'Swarm waiting', sw, '#7ec850')}
     </div>`;
 
   L.popup({ maxWidth: 280 }).setLatLng([lat, lng]).setContent(html).openOn(map);

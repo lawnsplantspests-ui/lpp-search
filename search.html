@@ -73,6 +73,12 @@ input::placeholder{color:rgba(245,240,232,0.25)}
 .coverage-note ul{margin:7px 0 0 17px}
 .coverage-note li{margin-bottom:3px}
 
+/* FieldPro customers */
+.cust{display:block;width:100%;text-align:left;padding:12px 14px;min-height:46px;margin-top:6px;background:#152b1b;border:1px solid #4d6b55;border-radius:10px;color:var(--cream);font-size:15px;font-family:'DM Sans',sans-serif;cursor:pointer;-webkit-appearance:none}
+.cust b{font-weight:600}.cust small{display:block;font-size:13px;color:#c3cdbf;margin-top:2px}
+.cust.danger{border-color:#e74c3c}.cust.warning{border-color:var(--amber)}
+.group-h{font-size:16px;font-weight:700;margin:22px 0 2px}
+
 /* Contact cards */
 .contact-card{background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:12px;animation:slideIn 0.4s ease both}
 .contact-card.hyper{border-color:rgba(192,57,43,0.35);background:rgba(192,57,43,0.05)}
@@ -160,9 +166,11 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 
     <div class="card">
       <label>Job Site Address</label>
-      <input type="text" id="addressInput" placeholder="123 Main St, Harrisburg PA" autocomplete="off">
+      <input type="text" id="addressInput" placeholder="Address or customer name" autocomplete="off">
+      <div id="custList"></div>
       <button class="btn" id="searchBtn" onclick="runSearch()">🔍 Check 500ft Radius</button>
       <div class="error-msg" id="errorMsg"></div>
+      <button class="log-btn" id="allBtn" onclick="checkAllCustomers()">Check all my customers</button>
     </div>
 
     <div id="resultArea"></div>
@@ -191,30 +199,6 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
     <div class="dialog-actions">
       <button class="btn-cancel" onclick="closeDialog()">Cancel</button>
       <button class="btn-save" onclick="saveContactLog()" id="saveLogBtn">Save Log</button>
-    </div>
-  </div>
-</div>
-
-<!-- Swarm log dialog -->
-<div class="dialog-bg" id="swarmDialogBg">
-  <div class="dialog">
-    <div class="dialog-title" style="color:#e8a020">🍯 Log Swarm</div>
-    <div class="dialog-sub" id="swarmDialogSub">At searched address</div>
-    <div class="form-group">
-      <label>Status</label>
-      <select id="swarmStatus" style="width:100%;padding:11px 14px;background:rgba(0,0,0,0.4);border:1px solid rgba(126,200,80,0.2);border-radius:10px;color:var(--cream);font-size:14px;font-family:'DM Sans',sans-serif;outline:none;-webkit-appearance:none">
-        <option value="Active">🟢 Active — Still there</option>
-        <option value="Retrieved">✅ Retrieved — Captured/relocated</option>
-        <option value="Gone">⚪ Gone — No longer present</option>
-      </select>
-    </div>
-    <div class="form-group">
-      <label>Notes</label>
-      <textarea id="swarmNotes" placeholder="Size, location specifics (tree branch, fence post), customer name, etc."></textarea>
-    </div>
-    <div class="dialog-actions">
-      <button class="btn-cancel" onclick="closeSwarmDialog()">Cancel</button>
-      <button class="btn-save" onclick="saveSwarm()" id="saveSwarmBtn">Save Swarm</button>
     </div>
   </div>
 </div>
@@ -298,6 +282,7 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="regcache.js"></script>
+<script src="swarmkit.js"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -374,36 +359,17 @@ function showMain() {
 }
 
 // ── Field-save protection (offline outbox) ─────────────
-// Shares the 'lpp_outbox' queue with map.html — whichever page opens next
-// in signal sends anything that failed in a dead zone.
-const OUTBOX_KEY = 'lpp_outbox';
-function getOutbox() { try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch(e) { return []; } }
-function setOutbox(q) { localStorage.setItem(OUTBOX_KEY, JSON.stringify(q)); }
+// Saves that can't reach the Sheet wait on the phone and send themselves when signal returns.
+// The queue lives in swarmkit.js so every page sends it the same way, one at a time.
+const getOutbox = () => { try { return JSON.parse(localStorage.getItem('lpp_outbox') || '[]'); } catch(e) { return []; } };
 
-// Returns true if the POST went out, false if it was queued for later
-async function postToSheet(payload) {
-  if (!navigator.onLine) { const q = getOutbox(); q.push(payload); setOutbox(q); return false; }
-  try {
-    await fetch(SHEETS_API, { method: 'POST', mode: 'no-cors', body: JSON.stringify(payload) });
-    return true;
-  } catch(e) {
-    const q = getOutbox(); q.push(payload); setOutbox(q);
-    return false;
-  }
-}
+// Returns true if the Sheet confirmed it, false if it's waiting on the phone
+async function postToSheet(payload) { return (await SwarmKit.send(payload)) === 'sent'; }
 
 async function flushOutbox() {
-  const q = getOutbox();
-  if (q.length === 0 || !navigator.onLine) return;
-  const remaining = [];
-  let sent = 0;
-  for (const p of q) {
-    try {
-      await fetch(SHEETS_API, { method: 'POST', mode: 'no-cors', body: JSON.stringify(p) });
-      sent++;
-    } catch(e) { remaining.push(p); }
-  }
-  setOutbox(remaining);
+  const before = getOutbox().length;
+  await SwarmKit.flush();
+  const sent = before - getOutbox().length;
   if (sent > 0) showToast(`✓ Sent ${sent} saved log${sent > 1 ? 's' : ''} from your phone`);
 }
 
@@ -454,6 +420,98 @@ async function findJobSite(address) {
   }
   return { exact: false, start: HOME, why };
 }
+
+// ── FieldPro customers ──────────────────────────────────
+// Read-only: names, addresses and saved pins come from FieldPro's own backend (same app password).
+// Nothing is ever written back to it.
+const FIELDPRO_API = 'https://script.google.com/macros/s/AKfycbwXMubOtc75EDldvpRGyF2kbNUi45AgjpxRBDSf2wiKQIsDDeH2vQnw9q2vUUVMpEKh/exec';
+let customers = [];
+async function loadCustomers() {
+  try { customers = JSON.parse(localStorage.getItem('lpp_fp_customers') || '[]'); } catch (e) {}
+  try {
+    const res = await fetch(FIELDPRO_API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'fpGetAll' }) });
+    const d = await res.json();
+    if (!Array.isArray(d.customers)) return;
+    // Pins live in one 'geo' record, each with the address it was found for. If the address has changed since, the pin is stale.
+    const geo = ((d.customerPrograms || []).find(p => p.kind === 'geo') || {}).coords || {};
+    customers = d.customers.filter(c => c.Name).map(c => {
+      const address = !String(c.Address || '').trim() ? '' : [c.Address, c.City, c.State || 'PA', c.Zip].map(x => String(x || '').trim()).filter(Boolean).join(', ');   // same as FieldPro's fullAddress()
+      const g = geo[String(c.ID || c.customerId || c.id)];
+      const ok = g && g.addr === address && g.lat && g.lng;
+      return { name: String(c.Name), address, lat: ok ? +g.lat : null, lng: ok ? +g.lng : null, approx: !!(g && g.approx) };
+    }).sort((a, b) => a.name.localeCompare(b.name));
+    localStorage.setItem('lpp_fp_customers', JSON.stringify(customers));
+  } catch (e) { /* offline: last copy still works */ }
+}
+
+function suggestCustomers() {
+  const q = document.getElementById('addressInput').value.trim().toLowerCase(), box = document.getElementById('custList');
+  box.innerHTML = '';
+  if (q.length < 2 || /^\d/.test(q)) return;
+  customers.filter(c => c.name.toLowerCase().split(/[\s,]+/).some(w => w.startsWith(q)) || c.name.toLowerCase().includes(q)).slice(0, 6).forEach(c => {
+    const b = document.createElement('button'); b.className = 'cust';
+    b.innerHTML = `<b>${escapeHtml(c.name)}</b><small>${escapeHtml(c.address || 'No address in FieldPro')}</small>`;
+    b.onclick = () => { box.innerHTML = ''; checkCustomer(c); };
+    box.appendChild(b);
+  });
+}
+
+// Exact house first; FieldPro's saved pin if the lookup doesn't know the house; then the pin picker.
+async function checkCustomer(c) {
+  document.getElementById('addressInput').value = c.address || c.name;
+  if (!c.address) { showPicker(c.name, { lat: 40.2732, lng: -76.8867, zoom: 11 }, 'No address in FieldPro for this customer.'); return; }
+  const area = document.getElementById('resultArea');
+  if (map) { map.remove(); map = null; }
+  area.innerHTML = '<p class="pick-hint">Checking...</p>';
+  const site = await findJobSite(c.address);
+  if (site.exact) checkFrom(c.address, site.point);
+  else if (c.lat && !c.approx) checkFrom(c.address, { lat: c.lat, lng: c.lng, display: `FieldPro’s pin for ${c.name}. Look at the map to make sure it’s on the house.` });
+  else showPicker(c.address, site.start, site.why);
+}
+
+// Every customer at once, from FieldPro's saved pins. Not written to the search log.
+window.checkAllCustomers = function() {
+  const area = document.getElementById('resultArea');
+  if (map) { map.remove(); map = null; }
+  currentSearchPoint = null;
+  document.getElementById('custList').innerHTML = '';
+  if (!customers.length) { area.innerHTML = '<div class="coverage-note">Couldn’t get your customers from FieldPro. Check your signal and try again.</div>'; return; }
+  if (!registry.length) { area.innerHTML = '<div class="coverage-note">The registry hasn’t loaded yet, so nothing was checked. Wait a few seconds and try again.</div>'; return; }
+  const unpinned = registry.filter(r => !r.lat || !r.lng).length;
+  const pinned = customers.filter(c => c.lat && !c.approx), noPin = customers.filter(c => !(c.lat && !c.approx));
+  const found = [];
+  for (const c of pinned) {
+    let hyper = null, bee = null;
+    for (const r of registry) {
+      if (!r.lat || !r.lng || Math.abs(r.lat - c.lat) > 0.004) continue;
+      const ft = distanceFeet(c.lat, c.lng, r.lat, r.lng);
+      if (ft > 1000) continue;
+      if (r.type === 'Hyper') { if (!hyper || ft < hyper.ft) hyper = { r, ft }; } else if (!bee || ft < bee.ft) bee = { r, ft };
+    }
+    if (hyper || bee) found.push({ c, hyper, bee, ft: Math.min(hyper ? hyper.ft : 1e9, bee ? bee.ft : 1e9) });
+  }
+  const rank = x => (x.hyper ? 0 : 1e6) + x.ft;
+  found.sort((a, b) => rank(a) - rank(b));
+  const inside = found.filter(x => x.ft <= 500), close = found.filter(x => x.ft > 500);
+  const say = x => [x.hyper && `HYPER ${Math.round(x.hyper.ft)} ft: ${x.hyper.r.name}`, x.bee && `Hives ${Math.round(x.bee.ft)} ft: ${x.bee.r.name}`].filter(Boolean).join('. ');
+  area.innerHTML = `<div class="result-banner ${inside.length ? 'warning' : 'clear'}"><div class="result-text"><h3>${inside.length} of ${pinned.length} customers have something within 500ft</h3>
+    <p>Measured from FieldPro’s saved pins to the registered pins, not from property lines.${unpinned ? ` ${unpinned} registered ${unpinned === 1 ? 'person has' : 'people have'} no pin yet and can’t be measured.` : ''} Tap a customer to check closely before you treat.</p></div></div><div id="allOut"></div>`;
+  const out = document.getElementById('allOut');
+  const group = (title, list, text) => {
+    if (!list.length) return;
+    out.insertAdjacentHTML('beforeend', `<div class="group-h">${title}</div>`);
+    list.forEach(x => {
+      const c = x.c || x, b = document.createElement('button');
+      b.className = 'cust' + (x.hyper ? ' danger' : x.bee ? ' warning' : '');
+      b.innerHTML = `<b>${escapeHtml(c.name)}</b><small>${escapeHtml(text(x))}</small>`;
+      b.onclick = () => { checkCustomer(c); window.scrollTo(0, 0); };
+      out.appendChild(b);
+    });
+  };
+  group('Within 500 ft', inside, say);
+  group('A little farther, 500 to 1,000 ft', close, say);
+  group('No exact pin in FieldPro, not checked', noPin, c => c.address || 'No address');
+};
 
 // ── Pin picker ───────────────────────────────────────────
 const PICK_ZOOM = 17; // close enough in to tell one house from the next
@@ -542,6 +600,7 @@ window.runSearch = async function() {
   const errorMsg = document.getElementById('errorMsg');
   const btn = document.getElementById('searchBtn');
   const resultArea = document.getElementById('resultArea');
+  document.getElementById('custList').innerHTML = '';
   
   if (btn.disabled) return;
   errorMsg.classList.remove('show');
@@ -783,65 +842,16 @@ window.saveContactLog = async function() {
   }
 };
 
-// ── Swarm dialog ─────────────────────────────────────────
+// ── Log a swarm at this spot (swarmkit.js) ──────────────
 window.openSwarmFromSearch = function() {
-  if (!currentSearchPoint) {
-    alert('No search point set — please search an address first');
-    return;
-  }
-  document.getElementById('swarmDialogSub').textContent = document.getElementById('addressInput').value.trim();
-  document.getElementById('swarmStatus').value = 'Active';
-  document.getElementById('swarmNotes').value = '';
-  document.getElementById('swarmDialogBg').classList.add('show');
-};
-
-window.closeSwarmDialog = function() {
-  document.getElementById('swarmDialogBg').classList.remove('show');
-};
-
-window.saveSwarm = async function() {
   if (!currentSearchPoint) return;
-  const btn = document.getElementById('saveSwarmBtn');
-  const status = document.getElementById('swarmStatus').value;
-  const notes = document.getElementById('swarmNotes').value.trim();
-  const address = document.getElementById('addressInput').value.trim();
-  
-  btn.disabled = true;
-  btn.innerHTML = '<span class="btn-spinner"></span>Saving...';
-  
-  const localUser = JSON.parse(localStorage.getItem('lpp_user') || '{}');
-  
-  // Find likely sources (apiaries within 2 miles)
-  const nearby = registry.filter(r => 
-    r.type === 'Apiary' && r.lat && r.lng &&
-    distanceFeet(currentSearchPoint.lat, currentSearchPoint.lng, r.lat, r.lng) <= 10560
-  ).map(r => r.name).slice(0, 5);
-  
-  try {
-    const ok = await postToSheet({
-      action: 'addSwarm',
-      date: new Date().toISOString(),
-      address: address,
-      lat: currentSearchPoint.lat,
-      lng: currentSearchPoint.lng,
-      status: status,
-      notes: notes,
-      loggedBy: localUser.name || currentUser.email,
-      loggedByEmail: currentUser.email,
-      likelySource: nearby.join('; ')
-    });
-
-    // Clear local swarms cache so map.html refreshes
-    localStorage.removeItem('lpp_swarms');
-
-    closeSwarmDialog();
-    showToast(ok ? '✓ Swarm logged' : '📴 No signal — saved on phone, will auto-send');
-  } catch(e) {
-    alert('Failed to save: ' + e.message);
-  } finally {
-    btn.disabled = false;
-    btn.innerHTML = 'Save Swarm';
-  }
+  const read = k => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch(e) { return []; } };
+  SwarmKit.open({
+    registry, hives: SwarmKit.split(read('lpp_swarms'), read('lpp_hives')).hives,
+    lat: currentSearchPoint.lat, lng: currentSearchPoint.lng,
+    address: currentSearchPoint.byHand ? '' : lastAddress,
+    onSaved: (p, how) => showToast(SwarmKit.savedText(how))
+  });
 };
 
 function showToast(msg) {
@@ -870,6 +880,8 @@ function logSearchToSheet(address, point, nearby) {
   });
 }
 
+loadCustomers();
+document.getElementById('addressInput').addEventListener('input', suggestCustomers);
 // Allow Enter to search
 document.getElementById('addressInput').addEventListener('keypress', (e) => {
   if (e.key === 'Enter') runSearch();

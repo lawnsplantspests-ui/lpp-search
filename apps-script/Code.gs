@@ -3,7 +3,8 @@
 //    from ~/LPP/apps-script-live/beeaware with clasp (push, then redeploy that deployment to keep the URL).
 //    It needs the APP_KEY script property — the shared app password. No secrets in this file.
 
-// LPP Search API v12 (v11 + wrong-password limit, Oct 29 2026)
+// LPP Search API v13 (v12 + swarm details and where each swarm came from, Dec 23 2026)
+// v12: wrong-password limit, Oct 29 2026
 // v11: 'Registered Since' column M on registry records, Oct 11 2026
 // Replace your entire Apps Script with this, then redeploy
 // (Deploy → Manage deployments → pencil → New version → Deploy)
@@ -403,10 +404,22 @@ function getSwarms() {
       loggedByEmail: row[7] || '',
       likelySource: row[8] || ''
     });
+    const rec = swarms[swarms.length - 1];
+    SWARM_EXTRA.forEach(function (f, n) { rec[f[0]] = row[9 + n] === undefined ? '' : String(row[9 + n]); });
   }
   swarms.sort((a, b) => b.date.localeCompare(a.date));
   return jsonResponse({ swarms: swarms });
 }
+
+// Swarm details (Dec 2026), columns J onward: [field name in the app, column heading].
+// Only ever add to the END of this list — the order is the column order in the Sheet.
+const SWARM_EXTRA = [
+  ['uid', 'ID'], ['place', 'Where It Was'], ['height', 'How High'], ['size', 'Size'],
+  ['heard', 'Heard From'], ['caller', 'Caller'], ['callerPhone', 'Caller Phone'],
+  ['queen', 'Queen'], ['sourceType', 'Source Type'], ['sourceName', 'Source Name'],
+  ['sourceLat', 'Source Lat'], ['sourceLng', 'Source Lng'], ['sourceSure', 'Source Sure?'],
+  ['wentTo', 'Went To'], ['later', 'How It Did']
+];
 
 function createSwarmSheet(ss) {
   const sheet = ss.insertSheet('Swarms');
@@ -416,32 +429,90 @@ function createSwarmSheet(ss) {
   return sheet;
 }
 
+// Adds the headings for the detail columns the first time one is saved. Existing rows are not touched.
+function ensureSwarmHeadings_(sheet) {
+  const need = 9 + SWARM_EXTRA.length;
+  if (sheet.getMaxColumns() < need) sheet.insertColumnsAfter(sheet.getMaxColumns(), need - sheet.getMaxColumns());
+  const range = sheet.getRange(1, 10, 1, SWARM_EXTRA.length);
+  const have = range.getValues()[0];
+  const want = SWARM_EXTRA.map(function (f) { return f[1]; });
+  have.forEach(function (h, n) { if (h !== '' && h !== want[n]) throw new Error('Swarms tab: column ' + (10 + n) + ' is already used for "' + h + '"'); });
+  if (have.some(function (h) { return h === ''; })) {
+    range.setValues([want]).setFontWeight('bold').setBackground('#E8A020').setFontColor('#FFFFFF');
+  }
+}
+
+// Text that starts with = + - or @ would be read as a formula (a phone number like +1 717… would break)
+function plain_(v) {
+  const t = v === undefined || v === null ? '' : String(v);
+  return /^[=+\-@]/.test(t) && isNaN(Number(t)) ? "'" + t : t;
+}
+
+// The row for a swarm: by its own ID when it has one (safe if rows shift), else by row number.
+function swarmRow_(sheet, data) {
+  const last = sheet.getLastRow();
+  if (data.uid && last > 1 && sheet.getMaxColumns() >= 10) {
+    const ids = sheet.getRange(2, 10, last - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(data.uid)) return i + 2;
+  }
+  const row = Number(data.id);
+  if (!row || row < 2 || row > last) return 0;
+  // A row number may only be used for a row that has no ID yet, or the same one
+  if (data.uid && sheet.getMaxColumns() >= 10) {
+    const there = String(sheet.getRange(row, 10).getValue() || '');
+    if (there && there !== String(data.uid)) return 0;
+  }
+  return row;
+}
+
 function addSwarm(data) {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  let sheet = ss.getSheetByName('Swarms');
-  if (!sheet) sheet = createSwarmSheet(ss);
-  sheet.appendRow([
-    data.date ? new Date(data.date) : new Date(),
-    data.address || '', data.lat || '', data.lng || '',
-    data.status || 'Active', data.notes || '',
-    data.loggedBy || '', data.loggedByEmail || '', data.likelySource || ''
-  ]);
-  return jsonResponse({ success: true });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    let sheet = ss.getSheetByName('Swarms');
+    if (!sheet) sheet = createSwarmSheet(ss);
+    ensureSwarmHeadings_(sheet);
+    // The phone re-sends a save when it never heard back; don't log the same swarm twice
+    if (data.uid) {
+      const row = swarmRow_(sheet, { uid: data.uid });
+      if (row) return jsonResponse({ success: true, id: row, repeat: true });
+    }
+    sheet.appendRow([
+      data.date ? new Date(data.date) : new Date(),
+      plain_(data.address), data.lat || '', data.lng || '',
+      data.status || 'Active', plain_(data.notes),
+      data.loggedBy || '', data.loggedByEmail || '', data.likelySource || ''
+    ].concat(SWARM_EXTRA.map(function (f) { return plain_(data[f[0]]); })));
+    return jsonResponse({ success: true, id: sheet.getLastRow() });
+  } finally { lock.releaseLock(); }
 }
 
 function updateSwarm(data) {
-  const ss = SpreadsheetApp.openById(SHEET_ID);
-  const sheet = ss.getSheetByName('Swarms');
-  if (!sheet || !data.id) return jsonResponse({ error: 'Swarm not found' });
-  // Move / fix location: update Lat (col 3) & Lng (col 4), and Address (col 2) for GPS-based swarms
-  if (data.lat != null && data.lng != null) {
-    sheet.getRange(data.id, 3).setValue(data.lat);
-    sheet.getRange(data.id, 4).setValue(data.lng);
-  }
-  if (data.address !== undefined && data.address !== '') sheet.getRange(data.id, 2).setValue(data.address);
-  if (data.status) sheet.getRange(data.id, 5).setValue(data.status);
-  if (data.notes !== undefined) sheet.getRange(data.id, 6).setValue(data.notes);
-  return jsonResponse({ success: true });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = SpreadsheetApp.openById(SHEET_ID);
+    const sheet = ss.getSheetByName('Swarms');
+    const row = sheet ? swarmRow_(sheet, data) : 0;
+    if (!row) return jsonResponse({ error: 'Swarm not found' });
+    if (data.date) sheet.getRange(row, 1).setValue(new Date(data.date));
+    // Move / fix location: update Lat (col 3) & Lng (col 4), and Address (col 2) for GPS-based swarms
+    if (data.lat != null && data.lng != null) {
+      sheet.getRange(row, 3).setValue(data.lat);
+      sheet.getRange(row, 4).setValue(data.lng);
+    }
+    if (data.address !== undefined && data.address !== '') sheet.getRange(row, 2).setValue(plain_(data.address));
+    if (data.status) sheet.getRange(row, 5).setValue(data.status);
+    if (data.notes !== undefined) sheet.getRange(row, 6).setValue(plain_(data.notes));
+    // Details: write only the fields that were sent
+    const sent = SWARM_EXTRA.filter(function (f) { return data[f[0]] !== undefined; });
+    if (sent.length) {
+      ensureSwarmHeadings_(sheet);
+      sent.forEach(function (f) { sheet.getRange(row, 10 + SWARM_EXTRA.indexOf(f)).setValue(plain_(data[f[0]])); });
+    }
+    return jsonResponse({ success: true, id: row });
+  } finally { lock.releaseLock(); }
 }
 
 function deleteSwarm(data) {
