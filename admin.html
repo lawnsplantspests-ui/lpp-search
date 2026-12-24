@@ -315,7 +315,7 @@ input::placeholder{color:rgba(245,240,232,0.25)}
 })();
 </script>
 
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -440,6 +440,7 @@ window.renderActivity = function() {
     const hyperCount = parseInt(log.hyperCount) || 0;
     const apiaryCount = parseInt(log.apiaryCount) || 0;
     let cls = 'clear', resultText = '✓ Clear';
+    if (log.result && log.result !== 'Clear') { cls = 'has-apiary warning'; resultText = '⚠️ ' + escapeHtml(log.result); }
     if (hyperCount > 0) { cls = 'has-hyper danger'; resultText = `⚠️ ${hyperCount} hyper${hyperCount>1?'s':''}, ${apiaryCount} apiary`; }
     else if (apiaryCount > 0) { cls = 'has-apiary warning'; resultText = `🐝 ${apiaryCount} apiary nearby`; }
     

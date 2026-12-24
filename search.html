@@ -91,6 +91,8 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 .contact-name{font-size:16px;font-weight:600;line-height:1.3}
 .contact-type-badge{font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;padding:4px 8px;border-radius:6px;flex-shrink:0;white-space:nowrap}
 .contact-type-badge.hyper{background:rgba(192,57,43,0.2);color:#e74c3c;border:1px solid rgba(192,57,43,0.4)}
+.contact-card.colony{border-color:rgba(168,85,247,0.4);background:rgba(147,51,234,0.07)}
+.contact-type-badge.colony{background:rgba(147,51,234,0.2);color:#c99bff;border:1px solid rgba(168,85,247,0.45)}
 .contact-type-badge.apiary{background:rgba(232,160,32,0.2);color:var(--amber);border:1px solid rgba(232,160,32,0.4)}
 .distance-pill{font-size:11px;font-weight:600;color:var(--cream);background:rgba(0,0,0,0.4);padding:3px 9px;border-radius:10px;display:inline-block;margin-top:4px}
 .contact-row{font-size:13px;color:rgba(245,240,232,0.75);margin:6px 0;display:flex;gap:8px;line-height:1.4}
@@ -281,7 +283,7 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script src="swarmkit.js"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
@@ -344,7 +346,7 @@ async function loadRegistry() {
 async function fetchRegistry() {
   const res = await fetch(SHEETS_API + '?action=getRegistry');
   const data = await res.json();
-  if (!data.records) throw new Error('No records returned');
+  if (!RegCache.ok(data.records)) throw new Error(data.error || 'The registry came back empty.');
   registry = data.records;
   RegCache.set(registry);
 }
@@ -476,13 +478,13 @@ window.checkAllCustomers = function() {
   currentSearchPoint = null;
   document.getElementById('custList').innerHTML = '';
   if (!customers.length) { area.innerHTML = '<div class="coverage-note">Couldn’t get your customers from FieldPro. Check your signal and try again.</div>'; return; }
-  if (!registry.length) { area.innerHTML = '<div class="coverage-note">The registry hasn’t loaded yet, so nothing was checked. Wait a few seconds and try again.</div>'; return; }
+  if (!RegCache.ok(registry)) { area.innerHTML = '<div class="coverage-note">The registry hasn’t loaded yet, so nothing was checked. Wait a few seconds and try again.</div>'; return; }
   const unpinned = registry.filter(r => !r.lat || !r.lng).length;
   const pinned = customers.filter(c => c.lat && !c.approx), noPin = customers.filter(c => !(c.lat && !c.approx));
   const found = [];
   for (const c of pinned) {
     let hyper = null, bee = null;
-    for (const r of registry) {
+    for (const r of registry.concat(colonies || [])) {
       if (!r.lat || !r.lng || Math.abs(r.lat - c.lat) > 0.004) continue;
       const ft = distanceFeet(c.lat, c.lng, r.lat, r.lng);
       if (ft > 1000) continue;
@@ -493,9 +495,10 @@ window.checkAllCustomers = function() {
   const rank = x => (x.hyper ? 0 : 1e6) + x.ft;
   found.sort((a, b) => rank(a) - rank(b));
   const inside = found.filter(x => x.ft <= 500), close = found.filter(x => x.ft > 500);
-  const say = x => [x.hyper && `HYPER ${Math.round(x.hyper.ft)} ft: ${x.hyper.r.name}`, x.bee && `Hives ${Math.round(x.bee.ft)} ft: ${x.bee.r.name}`].filter(Boolean).join('. ');
-  area.innerHTML = `<div class="result-banner ${inside.length ? 'warning' : 'clear'}"><div class="result-text"><h3>${inside.length} of ${pinned.length} customers have something within 500ft</h3>
-    <p>Measured from FieldPro’s saved pins to the registered pins, not from property lines.${unpinned ? ` ${unpinned} registered ${unpinned === 1 ? 'person has' : 'people have'} no pin yet and can’t be measured.` : ''} Tap a customer to check closely before you treat.</p></div></div><div id="allOut"></div>`;
+  const lineCheck = found.filter(x => x.hyper && x.hyper.ft > 500).length;
+  const say = x => [x.hyper && `HYPER ${Math.round(x.hyper.ft)} ft: ${x.hyper.r.name}`, x.bee && `${x.bee.r.type === 'Colony' ? 'Colony you marked' : 'Hives'} ${Math.round(x.bee.ft)} ft: ${x.bee.r.name}`].filter(Boolean).join('. ');
+  area.innerHTML = `<div class="result-banner ${inside.length || lineCheck ? 'warning' : 'clear'}"><div class="result-text"><h3>${inside.length} of ${pinned.length} customers have something within 500ft</h3>
+    <p>${lineCheck ? `<b>${count(lineCheck, 'customer has', 'customers have')} a hypersensitive person pinned 500 to 1,000ft away.</b> ` : ''}Measured pin to pin. The state’s 500ft runs to the hypersensitive person’s property line, so check the line on any that are close.${colonies ? '' : ' Your own marked colonies didn’t load, so they weren’t checked.'}${unpinned ? ` ${unpinned} registered ${unpinned === 1 ? 'person has' : 'people have'} no pin yet and can’t be measured.` : ''} Tap a customer to check closely before you treat.</p></div></div><div id="allOut"></div>`;
   const out = document.getElementById('allOut');
   const group = (title, list, text) => {
     if (!list.length) return;
@@ -630,22 +633,59 @@ window.runSearch = async function() {
   }
 };
 
-// Check every record against a confirmed point, show the result, log the search
-function checkFrom(address, point) {
-  const RADIUS = 500;
+// Check every record against a confirmed point, show the result, log the search.
+// The state's 500ft (7 Pa. Code 128.112) runs to the person's PROPERTY LINE, but a pin sits on the house,
+// so anything pinned 500 to 1,000ft away is shown too, with a reminder to check the line.
+const RADIUS = 500, CLOSE = 1000;
+async function checkFrom(address, point) {
+  if (map) { map.remove(); map = null; }
+  currentSearchPoint = null;
+  if (!RegCache.ok(registry)) {
+    document.getElementById('resultArea').innerHTML = `<div class="result-banner warning"><div class="result-icon">⚠️</div>
+      <div class="result-text"><h3>Not Checked</h3><p>The registry didn’t load, so this address was not checked. Close the app, open it again and retry.</p></div></div>`;
+    return;
+  }
   currentSearchPoint = point;
   lastAddress = address;
-  const nearby = [], unpinned = [];
-  for (const record of registry) {
+  if (!colonies) {
+    document.getElementById('resultArea').innerHTML = '<p class="pick-hint">Checking...</p>';
+    await Promise.race([coloniesReady, new Promise(r => setTimeout(r, 8000))]);
+    if (currentSearchPoint !== point) return; // a new search started meanwhile
+  }
+  const nearby = [], close = [], unpinned = [];
+  for (const record of registry.concat(colonies || [])) {
     if (!record.lat || !record.lng) { unpinned.push(record); continue; }
     const dist = distanceFeet(point.lat, point.lng, record.lat, record.lng);
-    if (dist <= RADIUS) nearby.push({ ...record, distance: Math.round(dist) });
+    if (dist <= CLOSE) (dist <= RADIUS ? nearby : close).push({ ...record, distance: Math.round(dist) });
   }
-  // Sort: hypers first, then by distance
-  nearby.sort((a, b) => a.type !== b.type ? (a.type === 'Hyper' ? -1 : 1) : a.distance - b.distance);
-  displayResults(address, point, nearby, unpinnedNear(point, unpinned));
-  logSearchToSheet(address, point, nearby);
+  // Hypers first, then by distance
+  const order = (a, b) => (a.type === 'Hyper' ? 0 : 1) - (b.type === 'Hyper' ? 0 : 1) || a.distance - b.distance;
+  nearby.sort(order); close.sort(order);
+  displayResults(address, point, nearby, close, unpinnedNear(point, unpinned));
+  logSearchToSheet(address, point, nearby, close);
 }
+
+// ── Colonies Devon marked himself ───────────────────────
+// Hives and feral colonies that aren't on the state registry. Gone, removed and cut-out ones are left out.
+let colonies = null;
+function readColonies() {
+  const read = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+  const sw = read('lpp_swarms'), hv = read('lpp_hives');
+  if (!sw || !hv) return;
+  const waiting = getOutbox().filter(p => p.action === 'addHive' && !hv.some(h => h.date === p.date));
+  colonies = SwarmKit.split(sw, hv.concat(waiting)).hives.filter(h => h.lat && h.lng && (h.status || 'Active') === 'Active')
+    .map(h => ({ type: 'Colony', name: h.label || 'Unregistered hive', address: h.address || '', note: h.notes || '', lat: h.lat, lng: h.lng }));
+}
+async function loadColonies() {
+  readColonies();
+  const get = a => fetch(SHEETS_API + '?action=' + a).then(r => r.json());
+  const [s, h] = await Promise.all([get('getSwarms'), get('getHives')]);
+  if (!s.swarms || !h.hives) return;
+  localStorage.setItem('lpp_swarms', JSON.stringify(s.swarms));
+  localStorage.setItem('lpp_hives', JSON.stringify(h.hives));
+  readColonies();
+}
+const coloniesReady = loadColonies().catch(() => {});
 
 // Records with no pin only matter here if they're in this part of the state. "Here" = every county that
 // has a pinned record within 5 miles (so both sides of a county line count), or the counties of the
@@ -662,43 +702,28 @@ function unpinnedNear(point, unpinned) {
     .sort((a, b) => (a.type === 'Hyper' ? 0 : 1) - (b.type === 'Hyper' ? 0 : 1));
 }
 
-function displayResults(address, point, nearby, unpinned) {
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function displayResults(address, point, nearby, close, unpinned) {
   const resultArea = document.getElementById('resultArea');
   const hypers = nearby.filter(r => r.type === 'Hyper');
   const apiaries = nearby.filter(r => r.type === 'Apiary');
+  const own = nearby.filter(r => r.type === 'Colony');
+  const closeHypers = close.filter(r => r.type === 'Hyper');
   const skipped = unpinned.length;
+  const bees = [apiaries.length && count(apiaries.length, 'apiary', 'apiaries'), own.length && count(own.length, 'colony you marked', 'colonies you marked')].filter(Boolean).join(' and ');
+  const lineNote = `${count(closeHypers.length, 'hypersensitive person is', 'hypersensitive people are')} pinned 500 to 1,000ft away. The state’s 500ft runs to their property line, not the house, so check where it is.`;
+  const banner = (cls, icon, title, text) => `<div class="result-banner ${cls}"><div class="result-icon">${icon}</div><div class="result-text"><h3>${title}</h3>${text.filter(Boolean).map(t => `<p>${t}</p>`).join('')}</div></div>`;
 
   let html = '';
+  if (hypers.length) html += banner('danger', '⚠️', `${hypers.length} Hypersensitive Found`, ['Notify them 12 to 72 hours before you spray.', bees && `Also within 500ft: ${bees}.`, closeHypers.length && lineNote]);
+  else if (closeHypers.length) html += banner('warning', '⚠️', 'Check the Property Line', [lineNote, bees && `Within 500ft: ${bees}.`]);
+  else if (bees) html += banner('warning', '🐝', `${bees.charAt(0).toUpperCase() + bees.slice(1)} within 500ft`, ['No hypersensitive people pinned within 1,000ft.', 'Think about bees before a mosquito or insect treatment.']);
+  else html += banner(skipped ? 'warning' : 'clear', skipped ? '⚠️' : '✓', skipped ? 'Nothing Found, but Some Not Checked' : 'Nothing Found Within 500ft', [`No hypersensitive people pinned within 1,000ft. ${colonies ? 'No apiaries or colonies you marked' : 'No apiaries'} within 500ft.`]);
 
-  // Banner
-  if (nearby.length === 0) {
-    html += `<div class="result-banner clear">
-      <div class="result-icon">✓</div>
-      <div class="result-text">
-        <h3>${skipped > 0 ? 'Clear — With One Caveat' : 'All Clear — Safe to Treat'}</h3>
-        <p>No hypersensitive individuals or apiaries within 500ft</p>
-      </div>
-    </div>`;
-  } else if (hypers.length > 0) {
-    html += `<div class="result-banner danger">
-      <div class="result-icon">⚠️</div>
-      <div class="result-text">
-        <h3>${hypers.length} Hypersensitive Found</h3>
-        <p>Must notify before treatment. ${apiaries.length} apiaries also nearby.</p>
-      </div>
-    </div>`;
-  } else {
-    html += `<div class="result-banner warning">
-      <div class="result-icon">🐝</div>
-      <div class="result-text">
-        <h3>${apiaries.length} Apiar${apiaries.length===1?'y':'ies'} Found</h3>
-        <p>Consider notifying for swarm calls or mosquito treatments</p>
-      </div>
-    </div>`;
-  }
-  
   // Say where it was checked from, so a wrong match is easy to spot
   html += `<div class="checked-from">Checked from: <b>${point.byHand ? 'the spot you picked on the map' : escapeHtml(point.display)}</b></div>`;
+
+  if (!colonies) html += '<div class="coverage-note"><b>Your own marked colonies didn’t load</b>, so they weren’t checked. The registry was.</div>';
 
   // Coverage note — never let a clear result hide nearby records we couldn't check
   if (skipped > 0) {
@@ -709,7 +734,7 @@ function displayResults(address, point, nearby, unpinned) {
       <span class="cov-fix">To fix: Dashboard → Fix One Address → No GPS</span>
     </div>`;
   } else {
-    html += `<div class="coverage-ok">✓ Every record in this area has a pin and was checked</div>`;
+    html += `<div class="coverage-ok">✓ Every registered person in this area has a pin and was checked</div>`;
   }
 
   // Map
@@ -720,6 +745,7 @@ function displayResults(address, point, nearby, unpinned) {
   for (const r of nearby) {
     html += renderContactCard(r);
   }
+  if (close.length) html += `<div class="group-h" style="margin-bottom:10px">500 to 1,000ft away</div>` + close.map(renderContactCard).join('');
   
   // Action buttons (always shown after a search)
   html += `
@@ -739,25 +765,34 @@ function displayResults(address, point, nearby, unpinned) {
   
   // Init map
   if (map) map.remove();
-  map = L.map('map', { zoomControl: true, attributionControl: false }).setView([point.lat, point.lng], 17);
+  map = L.map('map', { zoomControl: true, attributionControl: false }).setView([point.lat, point.lng], close.length ? 16 : 17);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
   
   // Search point + 500ft circle
-  L.marker([point.lat, point.lng]).addTo(map).bindPopup('Job Site<br>' + address);
+  L.marker([point.lat, point.lng]).addTo(map).bindPopup('Job Site<br>' + escapeHtml(address));
   L.circle([point.lat, point.lng], { radius: 152.4, color: '#7ec850', fillColor: '#7ec850', fillOpacity: 0.15, weight: 2 }).addTo(map);
+  if (close.length) L.circle([point.lat, point.lng], { radius: 304.8, color: '#e8a020', fill: false, dashArray: '6 7', weight: 2 }).addTo(map);
   
-  // Hyper/Apiary pins
-  for (const r of nearby) {
+  // Hyper/Apiary/colony pins
+  for (const r of nearby.concat(close)) {
     const icon = L.divIcon({
       className: 'custom-pin',
-      html: `<div style="background:${r.type==='Hyper'?'#c0392b':'#e8a020'};width:24px;height:24px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;font-weight:700">${r.type==='Hyper'?'!':'🐝'}</div>`,
+      html: `<div style="background:${{ Hyper: '#c0392b', Apiary: '#e8a020', Colony: '#9333ea' }[r.type]};width:24px;height:24px;border-radius:50%;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff;font-weight:700">${{ Hyper: '!', Apiary: '🐝', Colony: '⬢' }[r.type]}</div>`,
       iconSize: [24, 24], iconAnchor: [12, 12]
     });
-    L.marker([r.lat, r.lng], { icon }).addTo(map).bindPopup(`<b>${r.name}</b><br>${r.type} — ${r.distance}ft<br>${r.address}`);
+    L.marker([r.lat, r.lng], { icon }).addTo(map).bindPopup(`<b>${escapeHtml(r.name)}</b><br>${r.type}, ${r.distance}ft<br>${escapeHtml(r.address)}`);
   }
 }
 
 function renderContactCard(r) {
+  if (r.type === 'Colony') return `
+    <div class="contact-card colony">
+      <div class="contact-card-header">
+        <div><div class="contact-name">${escapeHtml(r.name)}</div><div class="distance-pill">📍 ${r.distance} ft away</div></div>
+        <div class="contact-type-badge colony">⬢ Marked by you</div>
+      </div>
+      ${r.note ? `<div class="contact-row"><span class="lbl">Note</span><span class="val">${escapeHtml(r.note)}</span></div>` : ''}
+    </div>`;
   const phones = [];
   if (r.phoneDay) phones.push({label:'Day', num:r.phoneDay});
   if (r.phoneNight && r.phoneNight !== r.phoneDay) phones.push({label:'Night', num:r.phoneNight});
@@ -861,14 +896,15 @@ function showToast(msg) {
   setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-function logSearchToSheet(address, point, nearby) {
+function logSearchToSheet(address, point, nearby, close) {
   const localUser = JSON.parse(localStorage.getItem('lpp_user') || '{}');
   const hypers = nearby.filter(r => r.type === 'Hyper').length;
   const apiaries = nearby.filter(r => r.type === 'Apiary').length;
-  let result = 'Clear';
-  if (hypers > 0) result = `${hypers} hyper${hypers>1?'s':''}, ${apiaries} apiary${apiaries===1?'':'ies'}`;
-  else if (apiaries > 0) result = `${apiaries} apiary${apiaries===1?'':'ies'}`;
-  
+  const own = nearby.filter(r => r.type === 'Colony').length;
+  const far = close.filter(r => r.type === 'Hyper').length;
+  const result = [hypers && count(hypers, 'hyper', 'hypers'), apiaries && count(apiaries, 'apiary', 'apiaries'), own && count(own, 'marked colony', 'marked colonies'),
+    far && `${count(far, 'hyper', 'hypers')} at 500 to 1,000 ft`].filter(Boolean).join(', ') || 'Clear';
+
   postToSheet({
     action: 'logSearch',
     userEmail: currentUser.email,

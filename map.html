@@ -453,7 +453,7 @@ body.placing .layer-toggles,body.placing .county-filter,body.placing .stats-over
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script src="swarmkit.js"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
@@ -541,7 +541,7 @@ async function loadData() {
     // Refresh from server
     const res = await fetch(SHEETS_API + '?action=getAll');
     const data = await res.json();
-    if (data.registry) {
+    if (RegCache.ok(data.registry)) {
       registry = data.registry;
       RegCache.set(registry);
     }

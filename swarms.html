@@ -147,7 +147,7 @@ details li{margin:7px 0 0 18px;font-size:14px}
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script src="swarmkit.js"></script>
 <script>
 const K = SwarmKit, esc = K.esc, $ = id => document.getElementById(id);
@@ -170,7 +170,7 @@ async function load() {
     const [s, h, r] = await Promise.all([get('getSwarms'), get('getHives'), registry.length ? null : get('getRegistry')]);
     if (!s.swarms || !h.hives) throw new Error('no data');
     raw = s.swarms; rawHives = h.hives; store();
-    if (r && r.records) { registry = r.records; RegCache.set(registry); }
+    if (r && RegCache.ok(r.records)) { registry = r.records; RegCache.set(registry); }
     draw();
   } catch (e) {
     $('state').textContent = raw.length ? 'No connection. Showing what this phone had last time.' : 'Couldn’t load your swarms. Check your signal and open this page again.';

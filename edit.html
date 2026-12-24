@@ -182,10 +182,10 @@ label{display:block;font-size:10px;font-weight:700;letter-spacing:1.2px;text-tra
       <button class="btn" onclick="savePinLocation('manual')" id="saveCoordsBtn">💾 Save Coords</button>
     </div>
     <div class="edit-section" id="sectionAddress">
-      <div class="help-text">Edit the address text. App will re-geocode and update.</div>
+      <div class="help-text">Finds the address and moves the pin there. Nothing is saved until you check the pin and tap Save.</div>
       <label>Address</label>
       <input type="text" id="addressInput" placeholder="123 Main St, Harrisburg PA">
-      <button class="btn" onclick="reGeocode()" id="geocodeBtn">🌐 Geocode &amp; Save</button>
+      <button class="btn" onclick="reGeocode()" id="geocodeBtn">🔍 Find on Map</button>
     </div>
   </div>
 </div>
@@ -268,7 +268,7 @@ label{display:block;font-size:10px;font-weight:700;letter-spacing:1.2px;text-tra
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -308,7 +308,8 @@ async function loadRegistry() {
   try {
     const res = await fetch(SHEETS_API + '?action=getRegistry');
     const data = await res.json();
-    registry = data.records || [];
+    if (!RegCache.ok(data.records)) throw new Error(data.error || 'The registry came back empty.');
+    registry = data.records;
     findClusters();
     // edit.html?tab=failed opens straight into the "No GPS" worklist
     const wantTab = new URLSearchParams(location.search).get('tab');
@@ -510,11 +511,10 @@ async function jumpToTown(rec) {
       if (!f) continue;
       const [lng, lat] = f.geometry.coordinates;
       if (!editMap || editingRecord !== rec) return;   // editor moved on
+      if (document.getElementById('dragLat').value) return;   // already placed by hand
       editMap.setView([lat, lng], 14);
       if (editMarker) {
-        editMarker.setLatLng([lat, lng]);
-        document.getElementById('dragLat').value = lat.toFixed(6);
-        document.getElementById('dragLng').value = lng.toFixed(6);
+        editMarker.setLatLng([lat, lng]);   // a starting place only, so no coords to save yet
       }
       const hint = document.getElementById('editJumpHint');
       hint.innerHTML = `📍 Starting near <b>${escapeHtml(q)}</b> — drag the pin to the exact spot`;
@@ -546,6 +546,7 @@ window.openEditor = function(tab, row) {
   document.getElementById('editInfo').innerHTML = 
     `<b>${rec.type}</b> · ${escapeHtml(cleanAddr)} · ${escapeHtml(rec.township||'')}`;
   document.getElementById('addressInput').value = cleanAddr;
+  ['dragLat','dragLng','manualLat','manualLng'].forEach(id => { document.getElementById(id).value = ''; });   // never carry one person's coords to the next
   
   document.getElementById('editOverlay').classList.add('show');
   setEditMode('drag');
@@ -582,10 +583,8 @@ window.openEditor = function(tab, row) {
         document.getElementById('dragLng').value = p.lng.toFixed(6);
       });
     } else {
-      // No coords yet — place pin in center, draggable
+      // No coords yet — pin in the center, but nothing to save until it's dragged to the right spot
       editMarker = L.marker([lat, lng], { icon, draggable: true }).addTo(editMap);
-      document.getElementById('dragLat').value = lat.toFixed(6);
-      document.getElementById('dragLng').value = lng.toFixed(6);
       editMarker.on('drag', (e) => {
         const p = e.target.getLatLng();
         document.getElementById('dragLat').value = p.lat.toFixed(6);
@@ -624,7 +623,7 @@ window.savePinLocation = async function(source) {
     lng = parseFloat(document.getElementById('manualLng').value);
   }
   
-  if (isNaN(lat) || isNaN(lng)) { alert('Invalid coordinates'); return; }
+  if (isNaN(lat) || isNaN(lng)) { alert(source === 'drag' ? 'Drag the pin to the exact spot first.' : 'Invalid coordinates'); return; }
   if (lat < 39 || lat > 42 || lng > -74 || lng < -81) {
     if (!confirm('These coords look outside Pennsylvania. Save anyway?')) return;
   }
@@ -633,33 +632,45 @@ window.savePinLocation = async function(source) {
 };
 
 window.reGeocode = async function() {
-  if (!editingRecord) return;
-  const addr = document.getElementById('addressInput').value.trim();
+  if (!editingRecord || !editMap) return;
+  const rec = editingRecord, addr = document.getElementById('addressInput').value.trim();
   if (!addr) { alert('Enter an address'); return; }
-  
   const btn = document.getElementById('geocodeBtn');
   btn.disabled = true;
-  btn.innerHTML = '<span class="btn-spinner"></span>Geocoding...';
-  
+  btn.innerHTML = '<span class="btn-spinner"></span>Looking...';
   try {
-    const url = 'https://nominatim.openstreetmap.org/search?format=json&q=' + encodeURIComponent(addr) + '&limit=1&countrycodes=us';
-    const res = await fetch(url, { headers: { 'User-Agent': 'LPP-Search/1.0' } });
-    const results = await res.json();
-    if (!results || results.length === 0) {
-      alert('Address not found. Try drag pin or manual coords instead.');
-      btn.disabled = false;
-      btn.innerHTML = '🌐 Geocode & Save';
-      return;
-    }
-    const lat = parseFloat(results[0].lat);
-    const lng = parseFloat(results[0].lon);
-    await saveToSheet(lat, lng, 'address');
+    const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=us&q=' + encodeURIComponent(addr));
+    const hits = (await res.json()).filter(h => (h.address || {}).state === 'Pennsylvania');
+    if (editingRecord !== rec || !editMap) return;
+    if (!hits.length) { alert('Couldn’t find that address in Pennsylvania. Drag the pin or type the coords instead.'); return; }
+    // The lookup gives the middle of a road or town when it doesn't know the house. Only a match on the
+    // house number (and ZIP, when typed) fills in a location; anything else just moves the map.
+    const num = (addr.match(/^\s*(\d+(?:-\d+)?[a-z]?)(?=[\s,])/i) || [])[1] || '', zip = (addr.match(/\b(\d{5})(?:-\d{4})?\s*$/) || [])[1] || '';
+    const houses = hits.filter(h => num && String(h.address.house_number || '').toLowerCase() === num.toLowerCase() && (!zip || !h.address.postcode || h.address.postcode.slice(0, 5) === zip));
+    const apart = houses.some(h => Math.abs(h.lat - houses[0].lat) > 0.0014 || Math.abs(h.lon - houses[0].lon) > 0.0018);
+    const exact = houses.length > 0 && !apart, hit = houses[0] || hits[0], lat = +hit.lat, lng = +hit.lon;
+    setEditMode('drag');
+    editMap.setView([lat, lng], exact ? 18 : 15);
+    editMarker.setLatLng([lat, lng]);
+    document.getElementById('dragLat').value = exact ? lat.toFixed(6) : '';
+    document.getElementById('dragLng').value = exact ? lng.toFixed(6) : '';
+    showHint(exact ? 'Found the house. Check the pin, then tap Save.' : 'Couldn’t match the exact house. Drag the pin to the right spot, then tap Save.');
   } catch(e) {
-    alert('Geocoding failed: ' + e.message);
+    alert('The address lookup isn’t answering. Drag the pin instead.');
+  } finally {
     btn.disabled = false;
-    btn.innerHTML = '🌐 Geocode & Save';
+    btn.innerHTML = '🔍 Find on Map';
   }
 };
+
+let hintTimer = null;
+function showHint(text) {
+  const hint = document.getElementById('editJumpHint');
+  hint.textContent = text;
+  hint.classList.remove('hidden');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => hint.classList.add('hidden'), 8000);
+}
 
 async function saveToSheet(lat, lng, method) {
   const buttons = ['saveDragBtn','saveCoordsBtn','geocodeBtn'].map(id => document.getElementById(id)).filter(b => b);
@@ -669,23 +680,16 @@ async function saveToSheet(lat, lng, method) {
   
   try {
     // Save coords
-    await fetch(SHEETS_API, {
-      method: 'POST',
-      mode: 'no-cors',
-      body: JSON.stringify({
+    await sheetSave(SHEETS_API, {
         action: 'updateRecordLocation',
         tab: editingRecord.tab,
         row: editingRecord.row,
         lat: lat,
         lng: lng
-      })
-    });
+      });
     
     // Log the fix
-    await fetch(SHEETS_API, {
-      method: 'POST',
-      mode: 'no-cors',
-      body: JSON.stringify({
+    await sheetSave(SHEETS_API, {
         action: 'logLocationFix',
         userEmail: currentUser.email,
         userName: userName,
@@ -695,8 +699,7 @@ async function saveToSheet(lat, lng, method) {
         oldLat: oldLat, oldLng: oldLng,
         newLat: lat, newLng: lng,
         method: method
-      })
-    });
+      }).catch(() => {});
     
     // Update local registry
     editingRecord.lat = lat;
@@ -717,7 +720,7 @@ async function saveToSheet(lat, lng, method) {
     buttons.forEach(b => { b.disabled = false; });
     document.getElementById('saveDragBtn').innerHTML = '💾 Save New Location';
     document.getElementById('saveCoordsBtn').innerHTML = '💾 Save Coords';
-    document.getElementById('geocodeBtn').innerHTML = '🌐 Geocode & Save';
+    document.getElementById('geocodeBtn').innerHTML = '🔍 Find on Map';
   }
 }
 

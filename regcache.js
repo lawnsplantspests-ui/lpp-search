@@ -26,10 +26,26 @@
     });
   }
 
+  // A real registry always has both kinds of record. Anything else is a failed load, and checking
+  // against it would say nobody is nearby.
+  const ok = r => Array.isArray(r) && r.some(x => x.type === 'Apiary') && r.some(x => x.type === 'Hyper');
+
+  // Save to the Sheet and wait for its answer. Throws unless the Sheet says it saved.
+  window.sheetSave = async function (api, payload) {
+    const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
+    let d;
+    try { d = JSON.parse(await (await fetch(api, { method: 'POST', body: JSON.stringify(payload), signal: stop.signal })).text()); }
+    catch (e) { throw new Error('The Sheet didn’t confirm it. Check your signal and try again.'); }
+    finally { clearTimeout(t); }
+    if (d.error || !d.success) throw new Error(d.error || 'The Sheet didn’t confirm it.');
+    return d;
+  };
+
   window.RegCache = {
+    ok,
     // → { records, time } or null
-    async get() { try { return (await run('readonly', s => s.get(KEY))) || null; } catch (e) { return null; } },
-    async set(records) { try { await run('readwrite', s => s.put({ records, time: Date.now() }, KEY)); } catch (e) {} },
+    async get() { try { const c = await run('readonly', s => s.get(KEY)); return c && ok(c.records) ? c : null; } catch (e) { return null; } },
+    async set(records) { if (!ok(records)) return; try { await run('readwrite', s => s.put({ records, time: Date.now() }, KEY)); } catch (e) {} },
     async clear() { try { await run('readwrite', s => s.delete(KEY)); } catch (e) {} }
   };
 })();

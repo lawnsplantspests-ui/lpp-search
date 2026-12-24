@@ -244,7 +244,7 @@ html,body{height:100%;font-family:'DM Sans',sans-serif;background:var(--dark);co
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js"></script>
+<script src="regcache.js?v=2"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -293,7 +293,8 @@ async function loadRegistry() {
   try {
     const res = await fetch(SHEETS_API + '?action=getRegistry');
     const data = await res.json();
-    allRecords = data.records || [];
+    if (!RegCache.ok(data.records)) throw new Error(data.error || 'The registry came back empty.');
+    allRecords = data.records;
     findClusters();
     buildQueue();
     document.getElementById('loadingScreen').classList.add('hidden');
@@ -466,23 +467,17 @@ window.verifyCurrent = async function() {
   btn.innerHTML = '<span class="btn-spinner"></span>Saving…';
   
   try {
-    await fetch(SHEETS_API, {
-      method: 'POST', mode: 'no-cors',
-      body: JSON.stringify({
+    await sheetSave(SHEETS_API, {
         action: 'verifyRecord',
         tab: r.tab, row: r.row, status: 'VERIFIED'
-      })
-    });
-    await fetch(SHEETS_API, {
-      method: 'POST', mode: 'no-cors',
-      body: JSON.stringify({
+      });
+    await sheetSave(SHEETS_API, {
         action: 'logLocationFix',
         userEmail: currentUser.email, userName: userName,
         tab: r.tab, row: r.row, recordName: r.name,
         oldLat: r.lat, oldLng: r.lng, newLat: r.lat, newLng: r.lng,
         method: 'verified-no-change'
-      })
-    });
+      }).catch(() => {});
     r.verified = 'VERIFIED';
     showToast('✓ Verified');
     advance();
@@ -547,32 +542,26 @@ window.saveFix = async function() {
   
   try {
     // Save coords + mark verified in one call
-    await fetch(SHEETS_API, {
-      method: 'POST', mode: 'no-cors',
-      body: JSON.stringify({
+    await sheetSave(SHEETS_API, {
         action: 'updateRecordLocation',
         tab: r.tab, row: r.row,
         lat: lat, lng: lng, verified: true
-      })
-    });
+      });
     
-    await fetch(SHEETS_API, {
-      method: 'POST', mode: 'no-cors',
-      body: JSON.stringify({
+    await sheetSave(SHEETS_API, {
         action: 'logLocationFix',
         userEmail: currentUser.email, userName: userName,
         tab: r.tab, row: r.row, recordName: r.name,
         oldLat: r.lat, oldLng: r.lng, newLat: lat, newLng: lng,
         method: 'manual-fix-verified'
-      })
-    });
+      }).catch(() => {});
     
     r.lat = lat; r.lng = lng; r.verified = 'VERIFIED';
     
     // Clear app cache so next Map/Search loads fresh
     RegCache.clear();
     
-    showToast('✓ Fixed &amp; Verified');
+    showToast('✓ Fixed & Verified');
     advance();
   } catch(e) {
     showToast('Failed: ' + e.message, 'err');
