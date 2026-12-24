@@ -3,7 +3,8 @@
 //    from ~/LPP/apps-script-live/beeaware with clasp (push, then redeploy that deployment to keep the URL).
 //    It needs the APP_KEY script property — the shared app password. No secrets in this file.
 
-// LPP Search API v13 (v12 + swarm details and where each swarm came from, Dec 23 2026)
+// LPP Search API v14 (v13 + notification details, real contact times, name check on pin saves, Dec 24 2026)
+// v13: swarm details and where each swarm came from, Dec 23 2026
 // v12: wrong-password limit, Oct 29 2026
 // v11: 'Registered Since' column M on registry records, Oct 11 2026
 // Replace your entire Apps Script with this, then redeploy
@@ -222,6 +223,14 @@ function getUngeocodedRecords() {
   return jsonResponse({ records: records, count: records.length });
 }
 
+// Pin saves go by row number. If the rows moved since the phone loaded the list, that row can be a
+// different person, so the name the phone was looking at has to match the one in column A.
+function wrongPerson_(sheet, data) {
+  if (data.name === undefined || data.name === null || data.name === '') return false;   // older page
+  return String(sheet.getRange(data.row, 1).getValue()).trim() !== String(data.name).trim();
+}
+const WRONG_PERSON = 'The list has changed since this page loaded. Reload the page and try again.';
+
 // Update a single record's coords (append "lat, lng" to address)
 function updateRecordCoords(data) {
   if (!data.tab || !data.row) return jsonResponse({ error: 'Missing tab/row' });
@@ -229,6 +238,7 @@ function updateRecordCoords(data) {
   const sheet = ss.getSheetByName(data.tab);
   if (!sheet) return jsonResponse({ error: 'Tab not found: ' + data.tab });
 
+  if (wrongPerson_(sheet, data)) return jsonResponse({ error: WRONG_PERSON });
   const cell = sheet.getRange(data.row, 3); // Address column (C)
   let address = String(cell.getValue() || '');
 
@@ -258,6 +268,7 @@ function verifyRecord(data) {
   const ss = SpreadsheetApp.openById(SHEET_ID);
   const sheet = ss.getSheetByName(data.tab);
   if (!sheet) return jsonResponse({ error: 'Tab not found' });
+  if (wrongPerson_(sheet, data)) return jsonResponse({ error: WRONG_PERSON });
   sheet.getRange(data.row, 11).setValue(data.status || 'VERIFIED');
   return jsonResponse({ success: true });
 }
@@ -272,6 +283,7 @@ function updateRecordLocation(data) {
   const sheet = ss.getSheetByName(data.tab);
   if (!sheet) return jsonResponse({ error: 'Tab not found: ' + data.tab });
 
+  if (wrongPerson_(sheet, data)) return jsonResponse({ error: WRONG_PERSON });
   const cell = sheet.getRange(data.row, 3); // Column C - Address
   let address = String(cell.getValue() || '');
 
@@ -364,6 +376,10 @@ function censusGeocodeBatch(data) {
       else if (hasNumber) confidence = 'MEDIUM';
 
       const sheet = ss.getSheetByName(item.tab);
+      if (sheet && wrongPerson_(sheet, item)) {
+        results.push({ tab: item.tab, row: item.row, status: 'fail', reason: 'list changed, reload the page' });
+        continue;
+      }
       if (sheet) {
         const cell = sheet.getRange(item.row, 3);
         let addr = String(cell.getValue() || '');
@@ -610,6 +626,12 @@ function getAll() {
 }
 
 // ── LOGS ────────────────────────────────────────────────
+// When it really happened. A save made with no signal arrives later, so the phone sends its own time.
+function whenIt_(at) {
+  const d = at ? new Date(at) : null;
+  return d && !isNaN(d) && d.getTime() < Date.now() + 300000 ? d : new Date();
+}
+
 function logSearch(data) {
   const ss = SpreadsheetApp.openById(SHEET_ID);
   let sheet = ss.getSheetByName('Search Log');
@@ -619,9 +641,24 @@ function logSearch(data) {
     sheet.getRange(1, 1, 1, 9).setFontWeight('bold').setBackground('#2E7D32').setFontColor('#FFFFFF');
     sheet.setFrozenRows(1);
   }
-  sheet.appendRow([new Date(), data.userEmail||'', data.userName||'', data.address||'',
+  sheet.appendRow([whenIt_(data.at), data.userEmail||'', data.userName||'', plain_(data.address),
     data.lat||'', data.lng||'', data.hyperCount||0, data.apiaryCount||0, data.result||'']);
   return jsonResponse({ success: true });
+}
+
+// Notification details (7 Pa. Code 128.112), columns I onward of both contact logs.
+// Only ever add to the END of this list. Dates and times are kept as text exactly as entered.
+const CONTACT_EXTRA = [
+  ['method', 'How'], ['jobDate', 'Job Date'], ['jobStart', 'Earliest Start'], ['jobEnd', 'Latest Finish'],
+  ['products', 'Products'], ['savedAt', 'Saved At']
+];
+function ensureContactHeadings_(sheet) {
+  const n = CONTACT_EXTRA.length, need = 8 + n;
+  if (sheet.getMaxColumns() < need) sheet.insertColumnsAfter(sheet.getMaxColumns(), need - sheet.getMaxColumns());
+  const range = sheet.getRange(1, 9, 1, n), have = range.getValues()[0];
+  const want = CONTACT_EXTRA.map(function (f) { return f[1]; });
+  have.forEach(function (h, i) { if (h !== '' && h !== want[i]) throw new Error('Contact log: column ' + (9 + i) + ' is already used for "' + h + '"'); });
+  if (have.some(function (h) { return h === ''; })) range.setValues([want]).setFontWeight('bold').setBackground('#2E7D32').setFontColor('#FFFFFF');
 }
 
 function logContact(data) {
@@ -634,8 +671,11 @@ function logContact(data) {
     sheet.getRange(1, 1, 1, 8).setFontWeight('bold').setBackground('#2E7D32').setFontColor('#FFFFFF');
     sheet.setFrozenRows(1);
   }
-  sheet.appendRow([new Date(), data.userEmail||'', data.userName||'', data.contactName||'',
-    data.contactAddress||'', data.phoneCalled||'', data.note||'', data.searchedAddress||'']);
+  ensureContactHeadings_(sheet);
+  const asText = function (v) { return v ? "'" + String(v) : ''; };
+  sheet.appendRow([whenIt_(data.at), data.userEmail||'', data.userName||'', plain_(data.contactName),
+    plain_(data.contactAddress), plain_(data.phoneCalled), plain_(data.note), plain_(data.searchedAddress),
+    plain_(data.method), asText(data.jobDate), asText(data.jobStart), asText(data.jobEnd), plain_(data.products), new Date()]);
   return jsonResponse({ success: true });
 }
 
@@ -655,7 +695,8 @@ function getContactLogs() {
         timestamp: row[0] ? new Date(row[0]).toISOString() : '',
         userEmail: row[1]||'', userName: row[2]||'', contactName: row[3]||'',
         contactAddress: row[4]||'', phoneCalled: row[5]||'', note: row[6]||'',
-        searchedAddress: row[7]||'', type: type
+        searchedAddress: row[7]||'', type: type,
+        method: row[8]||'', jobDate: String(row[9]||''), jobStart: String(row[10]||''), jobEnd: String(row[11]||''), products: row[12]||''
       });
     }
   });

@@ -124,6 +124,10 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 .dialog textarea{width:100%;padding:12px 14px;background:rgba(0,0,0,0.4);border:1px solid rgba(126,200,80,0.2);border-radius:10px;color:var(--cream);font-size:14px;font-family:'DM Sans',sans-serif;resize:vertical;min-height:80px;outline:none;-webkit-appearance:none}
 .dialog textarea:focus{border-color:var(--lime)}
 .dialog .form-group{margin-bottom:12px}
+.dialog{max-height:88vh;overflow-y:auto}
+.dialog input,.dialog select{width:100%;max-width:100%;min-width:0;box-sizing:border-box;padding:12px 14px;background:#0f1a13;border:1px solid rgba(126,200,80,0.3);border-radius:10px;color:var(--cream);font-size:16px;font-family:'DM Sans',sans-serif;color-scheme:dark;-webkit-appearance:none}
+.log-two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.log-warn{font-size:13px;line-height:1.45;color:var(--amber);margin-bottom:10px}.log-warn:empty{display:none}
 .dialog-actions{display:flex;gap:8px;margin-top:14px}
 .dialog-actions button{flex:1;padding:13px;border-radius:11px;font-size:14px;font-weight:600;border:none;cursor:pointer;font-family:'DM Sans',sans-serif;-webkit-appearance:none}
 .btn-cancel{background:rgba(245,240,232,0.08);color:rgba(245,240,232,0.6);border:1px solid rgba(245,240,232,0.1)}
@@ -183,12 +187,33 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 <!-- Contact log dialog -->
 <div class="dialog-bg" id="dialogBg">
   <div class="dialog">
-    <div class="dialog-title">Log Contact</div>
+    <div class="dialog-title">Log Notification</div>
     <div class="dialog-sub" id="dialogSub">—</div>
     <div class="form-group">
-      <label>Phone Called</label>
+      <label for="logMethod">How</label>
+      <select id="logMethod"><option>Phone</option><option>In person</option><option>Email</option><option>Text</option><option>Certified mail</option><option>Notice on the door</option></select>
+    </div>
+    <div class="form-group">
+      <label for="logAt">When you contacted them</label>
+      <input type="datetime-local" id="logAt">
+    </div>
+    <div class="form-group">
+      <label for="phoneCalled">Phone Called</label>
       <input type="text" id="phoneCalled" placeholder="717-XXX-XXXX">
     </div>
+    <div class="form-group">
+      <label for="jobDate">Job date</label>
+      <input type="date" id="jobDate">
+    </div>
+    <div class="form-group log-two">
+      <div><label for="jobStart">Earliest start</label><input type="time" id="jobStart"></div>
+      <div><label for="jobEnd">Latest finish</label><input type="time" id="jobEnd"></div>
+    </div>
+    <div class="form-group">
+      <label for="products">Products</label>
+      <textarea id="products" style="min-height:58px" placeholder="Brand name, EPA number, active ingredient"></textarea>
+    </div>
+    <div class="log-warn" id="logWarn" role="status"></div>
     <div class="form-group">
       <label>Note</label>
       <div class="quick-notes">
@@ -836,8 +861,25 @@ window.openLogDialog = function(record) {
   document.getElementById('dialogSub').textContent = record.name + ' — ' + record.type;
   document.getElementById('phoneCalled').value = record.phoneDay || '';
   document.getElementById('noteText').value = '';
+  const now = new Date(); now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+  document.getElementById('logAt').value = now.toISOString().slice(0, 16);
+  document.getElementById('logMethod').selectedIndex = 0;
+  ['jobDate', 'jobStart', 'jobEnd', 'products'].forEach(id => { document.getElementById(id).value = ''; });
+  logCheck();
   document.getElementById('dialogBg').classList.add('show');
 };
+
+// The state wants hypersensitive people told 12 to 72 hours before (7 Pa. Code 128.112)
+function logCheck() {
+  const v = id => document.getElementById(id).value, warn = document.getElementById('logWarn');
+  warn.textContent = '';
+  if (!currentContact || currentContact.type !== 'Hyper') return;
+  if (!v('jobDate') || !v('jobStart') || !v('jobEnd') || !v('products').trim()) { warn.textContent = 'For your state record, fill in the job date, times and products.'; return; }
+  const h = (new Date(v('jobDate') + 'T' + v('jobStart')) - new Date(v('logAt'))) / 3600000;
+  if (h < 0) warn.textContent = 'That contact is after the job starts. Notice has to be 12 to 72 hours before.';
+  else if (h < 12 || h > 72) warn.textContent = `That’s ${h < 12 ? 'only ' : ''}${h < 10 ? Math.floor(h * 10) / 10 : h > 72 ? Math.ceil(h) : Math.floor(h)} hours before the job. Notice has to be 12 to 72 hours before.`;
+}
+['logAt', 'jobDate', 'jobStart', 'jobEnd', 'products'].forEach(id => document.getElementById(id).addEventListener('input', logCheck));
 
 window.closeDialog = function() {
   document.getElementById('dialogBg').classList.remove('show');
@@ -854,6 +896,8 @@ window.saveContactLog = async function() {
   const note = document.getElementById('noteText').value.trim();
   
   if (!note) { alert('Please add a note'); return; }
+  const at = new Date(document.getElementById('logAt').value);
+  if (isNaN(at)) { alert('Enter when you contacted them'); return; }
   
   btn.disabled = true;
   btn.innerHTML = '<span class="btn-spinner"></span>Saving...';
@@ -870,7 +914,13 @@ window.saveContactLog = async function() {
       contactAddress: currentContact.address,
       phoneCalled: phone,
       note: note,
-      searchedAddress: document.getElementById('addressInput').value.trim()
+      searchedAddress: document.getElementById('addressInput').value.trim(),
+      at: at.toISOString(),
+      method: document.getElementById('logMethod').value,
+      jobDate: document.getElementById('jobDate').value,
+      jobStart: document.getElementById('jobStart').value,
+      jobEnd: document.getElementById('jobEnd').value,
+      products: document.getElementById('products').value.trim()
     });
     closeDialog();
     showToast(ok ? '✓ Contact logged' : '📴 No signal — saved on phone, will auto-send');
