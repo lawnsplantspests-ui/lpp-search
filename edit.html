@@ -268,7 +268,7 @@ label{display:block;font-size:10px;font-weight:700;letter-spacing:1.2px;text-tra
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js?v=2"></script>
+<script src="regcache.js?v=3"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -639,16 +639,11 @@ window.reGeocode = async function() {
   btn.disabled = true;
   btn.innerHTML = '<span class="btn-spinner"></span>Looking...';
   try {
-    const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=us&q=' + encodeURIComponent(addr));
-    const hits = (await res.json()).filter(h => (h.address || {}).state === 'Pennsylvania');
+    const hit = await findHouse(addr);
     if (editingRecord !== rec || !editMap) return;
-    if (!hits.length) { alert('Couldn’t find that address in Pennsylvania. Drag the pin or type the coords instead.'); return; }
-    // The lookup gives the middle of a road or town when it doesn't know the house. Only a match on the
-    // house number (and ZIP, when typed) fills in a location; anything else just moves the map.
-    const num = (addr.match(/^\s*(\d+(?:-\d+)?[a-z]?)(?=[\s,])/i) || [])[1] || '', zip = (addr.match(/\b(\d{5})(?:-\d{4})?\s*$/) || [])[1] || '';
-    const houses = hits.filter(h => num && String(h.address.house_number || '').toLowerCase() === num.toLowerCase() && (!zip || !h.address.postcode || h.address.postcode.slice(0, 5) === zip));
-    const apart = houses.some(h => Math.abs(h.lat - houses[0].lat) > 0.0014 || Math.abs(h.lon - houses[0].lon) > 0.0018);
-    const exact = houses.length > 0 && !apart, hit = houses[0] || hits[0], lat = +hit.lat, lng = +hit.lon;
+    if (!hit) { alert('Couldn’t find that address in Pennsylvania. Drag the pin or type the coords instead.'); return; }
+    // Only an exact house fills in a location; anything else just moves the map.
+    const { lat, lng, exact } = hit;
     setEditMode('drag');
     editMap.setView([lat, lng], exact ? 18 : 15);
     editMarker.setLatLng([lat, lng]);
@@ -684,6 +679,7 @@ async function saveToSheet(lat, lng, method) {
         action: 'updateRecordLocation',
         tab: editingRecord.tab,
         row: editingRecord.row,
+        name: editingRecord.name,
         lat: lat,
         lng: lng
       });

@@ -165,6 +165,7 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 
   <div id="mainContent" class="hidden">
     <div class="stats-bar" id="statsBar"></div>
+    <div class="pick-hint" id="listAge" role="status"></div>
 
     <div class="card">
       <label>Job Site Address</label>
@@ -283,8 +284,8 @@ body.role-employee .contact-card a[href^="mailto:"]{user-select:auto;-webkit-use
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js?v=2"></script>
-<script src="swarmkit.js"></script>
+<script src="regcache.js?v=3"></script>
+<script src="swarmkit.js?v=2"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -325,12 +326,15 @@ async function loadRegistry() {
   const cached = await RegCache.get();
   const now = Date.now();
   
-  if (cached && (now - cached.time < 86400000)) {
-    // Cache less than 24h old — use it instantly
+  if (cached) {
+    // Use the saved list right away, then refresh. With no signal an older list still works, and says so.
     registry = cached.records;
     showMain();
-    // Refresh in background
-    fetchRegistry().catch(()=>{});
+    const old = now - cached.time > 86400000, note = document.getElementById('listAge');
+    const day = new Date(cached.time).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    if (old) note.textContent = `Using the list saved ${day}. Getting the latest...`;
+    fetchRegistry().then(() => { showMain(); note.textContent = ''; })
+      .catch(() => { if (old) note.textContent = `Couldn’t get the latest list. Using the one saved ${day}.`; });
     return;
   }
   
@@ -382,9 +386,10 @@ window.addEventListener('online', flushOutbox);
 // house number. Checking 500ft around that point can say "Clear" for the wrong place, so only a match
 // on the exact house number counts as found. Anything else goes to the pin picker below.
 async function lookup(q) {
-  const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&countrycodes=us&q=' + encodeURIComponent(q));
+  const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=10&countrycodes=us&viewbox=-80.6,42.4,-74.6,39.6&q=' + encodeURIComponent(q));
   if (!res.ok) throw new Error('lookup ' + res.status);
-  return (await res.json()).map(r => ({
+  // Every job is in Pennsylvania, so a match anywhere else is the wrong place
+  return (await res.json()).filter(r => (r.address || {}).state === 'Pennsylvania').map(r => ({
     lat: parseFloat(r.lat), lng: parseFloat(r.lon), display: r.display_name,
     house: (r.address && r.address.house_number) || '', zip: (r.address && r.address.postcode) || ''
   }));
@@ -885,7 +890,7 @@ window.openSwarmFromSearch = function() {
     registry, hives: SwarmKit.split(read('lpp_swarms'), read('lpp_hives')).hives,
     lat: currentSearchPoint.lat, lng: currentSearchPoint.lng,
     address: currentSearchPoint.byHand ? '' : lastAddress,
-    onSaved: (p, how) => showToast(SwarmKit.savedText(how))
+    onSaved: (p, how) => showToast(SwarmKit.savedText(how, p))
   });
 };
 
@@ -907,6 +912,7 @@ function logSearchToSheet(address, point, nearby, close) {
 
   postToSheet({
     action: 'logSearch',
+    at: new Date().toISOString(),
     userEmail: currentUser.email,
     userName: localUser.name || currentUser.email,
     address: address,

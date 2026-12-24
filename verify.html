@@ -244,7 +244,7 @@ html,body{height:100%;font-family:'DM Sans',sans-serif;background:var(--dark);co
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js?v=2"></script>
+<script src="regcache.js?v=3"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -469,7 +469,7 @@ window.verifyCurrent = async function() {
   try {
     await sheetSave(SHEETS_API, {
         action: 'verifyRecord',
-        tab: r.tab, row: r.row, status: 'VERIFIED'
+        tab: r.tab, row: r.row, name: r.name, status: 'VERIFIED'
       });
     await sheetSave(SHEETS_API, {
         action: 'logLocationFix',
@@ -544,7 +544,7 @@ window.saveFix = async function() {
     // Save coords + mark verified in one call
     await sheetSave(SHEETS_API, {
         action: 'updateRecordLocation',
-        tab: r.tab, row: r.row,
+        tab: r.tab, row: r.row, name: r.name,
         lat: lat, lng: lng, verified: true
       });
     

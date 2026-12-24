@@ -453,8 +453,8 @@ body.placing .layer-toggles,body.placing .county-filter,body.placing .stats-over
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-<script src="regcache.js?v=2"></script>
-<script src="swarmkit.js"></script>
+<script src="regcache.js?v=3"></script>
+<script src="swarmkit.js?v=2"></script>
 <script type="module">
 // ── Who's using this device ───────────────────────────────────────────────────────────────
 // BeeAware no longer has its own sign-in (Oct 2026). The shared app password protects the data, and
@@ -833,7 +833,7 @@ function startLocationTracking() {
     (pos) => {
       userLat = pos.coords.latitude;
       userLng = pos.coords.longitude;
-      userAccuracy = Math.round(pos.coords.accuracy);
+      userAccuracy = Math.round(pos.coords.accuracy * 3.281);   // the phone reports meters
       updateUserMarker();
       updateGpsStats();
       if (firstFix && userLat) {
@@ -874,7 +874,7 @@ function updateUserMarker() {
 }
 
 function updateGpsStats() {
-  const accClass = userAccuracy < 50 ? 'accuracy' : userAccuracy < 200 ? 'stale' : 'error';
+  const accClass = userAccuracy < 165 ? 'accuracy' : userAccuracy < 650 ? 'stale' : 'error';
   document.getElementById('gpsStats').innerHTML = 
     `📍 <span class="${accClass}">±${userAccuracy}ft</span><br>${userLat.toFixed(5)}, ${userLng.toFixed(5)}`;
 }
@@ -919,7 +919,7 @@ function swarmForm(extra) {
     if (how === 'sent') saveRaw();
     sortRecords();
     renderAllLayers();
-    showToast(SwarmKit.savedText(how));
+    showToast(SwarmKit.savedText(how, p));
   }, ...extra });
 }
 window.openSwarmDialog = function() { swarmForm(userLat ? { lat: userLat, lng: userLng, address: '' } : {}); };
@@ -1165,8 +1165,6 @@ window.saveHive = async function() {
   btn.innerHTML = '<span class="btn-spinner"></span>Saving...';
 
   const localUser = JSON.parse(localStorage.getItem('lpp_user') || '{}');
-  const county = document.getElementById('countyFilter')?.value || '';
-
   const rec = {
     date: new Date().toISOString(),
     label: label,
@@ -1175,10 +1173,12 @@ window.saveHive = async function() {
     status: status, notes: notes,
     loggedBy: localUser.name || currentUser.email,
     loggedByEmail: currentUser.email,
-    county: county
+    county: ''   // the county filter only says what's showing, not where this is
   };
 
-  const ok = await postToSheet({ action: 'addHive', ...rec });
+  let ok;
+  try { ok = await postToSheet({ action: 'addHive', ...rec }); }
+  catch (e) { showToast('Couldn’t save: ' + e.message); btn.disabled = false; btn.innerHTML = 'Save Colony'; return; }
 
   if (ok) { rawHives.unshift(rec); saveRaw(); }
   sortRecords();

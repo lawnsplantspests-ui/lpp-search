@@ -55,6 +55,7 @@
       r.notes = '';   // already in the label
       return r;
     }
+    if (r.status === 'Removed') { r.kind = 'removed'; return r; }   // logged by mistake; the row stays in the Sheet
     r.year = r.date ? new Date(r.date).getFullYear() : null;
     r.yearOnly = /^\d{4} Swarm$/i.test(tag);   // imported with a stand-in June 15 date
     // Old statuses. 'Active' on a record with no ID predates this log, so it was caught.
@@ -222,6 +223,7 @@
     const all = places(opts.registry, opts.hives);
     let spotSet = !!(rec ? rec.lat : opts.lat);
     let address = rec ? rec.address || '' : opts.address || '';
+    let typed = null;                        // where a typed address was found
     let moved = false;                       // the address no longer matches the spot
     const startDate = localDT(rec && rec.date ? rec.date : Date.now());
 
@@ -260,6 +262,7 @@
       <div class="q">Caller</div><div class="two">${text('caller', 'Name', 'aria-label="Caller name"')}${text('callerPhone', 'Phone', 'type="tel" aria-label="Caller phone"')}</div>
       <div class="q"><label for="skNotes">Notes</label></div><textarea id="skNotes" rows="3">${esc(rec ? rec.note : '')}</textarea>
       <div class="err" id="skErr" role="alert"></div>
+      ${rec ? '<button type="button" class="chip" id="skRemove" style="margin-top:26px;color:#ffb4a8;border-color:#8a4a40">Remove this swarm</button>' : ''}
     </div>
     <div class="sk-bar"><div><button type="button" id="skCancel">Cancel</button><button type="button" class="go" id="skSave">Save swarm</button></div></div>`;
     document.body.appendChild(bg);
@@ -329,16 +332,17 @@
       const q = $('skFind').value.trim();
       if (!q) return;
       spotText('Looking...');
-      const j = await getJson('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&q=' + encodeURIComponent(q), 10000);
+      const j = await findHouse(q).catch(() => null);
       if ($('skForm') !== bg) return;
-      if (!j || !j.length) { spotText('Couldn’t find that address. Move the map instead.'); return; }
-      const house = !!(j[0].address && j[0].address.house_number);
+      if (!j) { spotText('Couldn’t find that address in Pennsylvania. Add the town, or move the map instead.'); return; }
+      const house = j.exact;
       // Only a match on the house itself counts as a location; a road or town is just a place to start
-      okAt = house ? L.latLng(+j[0].lat, +j[0].lon) : null;
-      m.setView([+j[0].lat, +j[0].lon], house ? 18 : 15, { animate: false });
-      spotSet = house; moved = !house; if (house) address = q;
+      okAt = house ? L.latLng(j.lat, j.lng) : null;
+      typed = okAt;
+      m.setView([j.lat, j.lng], house ? 18 : j.many ? 13 : 15, { animate: false });
+      spotSet = house; moved = true; if (house) address = q;
       spot();
-      spotText(house ? 'Found it. Move the map if the swarm is off to one side.' : 'Found the road, not the house. Move the map until the crosshair is on the swarm.');
+      spotText(house ? 'Found it. Move the map if the swarm is off to one side.' : j.many ? 'More than one place in Pennsylvania matches. Add the town, or move the map to the swarm.' : 'Couldn’t match the exact house. Move the map until the crosshair is on the swarm.');
     }
     $('skFindGo').onclick = find;
     $('skFind').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); find(); } };
@@ -391,7 +395,9 @@
         } else { p.date = when.toISOString(); p.notes = note; }
         if (!rec || moved) {
           p.lat = +c.lat.toFixed(6); p.lng = +c.lng.toFixed(6);
-          p.address = moved || !address ? await nearAddress(p.lat, p.lng) : address;
+          // Nudged to the back yard is still the address he typed
+          const kept = typed ? feet(typed.lat, typed.lng, c.lat, c.lng) < 300 : !moved;
+          p.address = !kept || !address ? await nearAddress(p.lat, p.lng) : address;
         }
         if (!rec) {
           const me = readJson('lpp_user', {});
@@ -405,6 +411,22 @@
       } catch (e) {
         $('skErr').textContent = 'Couldn’t save: ' + e.message;
         btn.disabled = false; btn.textContent = 'Save swarm';
+      }
+    };
+
+    if (rec) $('skRemove').onclick = async () => {
+      if (!confirm('Remove this swarm from the app? Use this for a test or a mistake. The row stays in your Google Sheet, marked Removed.')) return;
+      const p = { action: 'updateSwarm', status: 'Removed' };
+      if (rec.uid) p.uid = rec.uid;
+      if (rec.id) p.id = rec.id;
+      $('skRemove').disabled = $('skSave').disabled = true;
+      try {
+        const how = await send(p);
+        close();
+        if (opts.onSaved) opts.onSaved(p, how);
+      } catch (e) {
+        $('skErr').textContent = 'Couldn’t remove it: ' + e.message;
+        $('skRemove').disabled = $('skSave').disabled = false;
       }
     };
 
@@ -426,5 +448,5 @@
   window.addEventListener('online', () => { flush(); });
   window.SwarmKit = { API, OUTCOMES, SOURCES, norm, split, places, closeTo, bySource, dateText, feet, far, esc, open, close, send, flush, merge, isFeral,
     pending: () => readJson(OUTBOX, []).length,
-    savedText: how => how === 'sent' ? 'Swarm saved' : 'No signal. Saved on this phone and will send by itself.' };
+    savedText: (how, p) => how === 'sent' ? (p && p.status === 'Removed' ? 'Swarm removed' : 'Swarm saved') : 'No signal. Saved on this phone and will send by itself.' };
 })();

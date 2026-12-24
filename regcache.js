@@ -41,6 +41,26 @@
     return d;
   };
 
+  // Find a house in Pennsylvania. The lookup gives the middle of a road or town when it doesn't know the
+  // house, so 'exact' is only true for a match on the house number (and ZIP, when typed) in one place.
+  // → { lat, lng, exact } or null when nothing in Pennsylvania matches. Throws when the lookup is down.
+  window.findHouse = async function (q) {
+    const stop = new AbortController(), t = setTimeout(() => stop.abort(), 12000);
+    let hits;
+    try {
+      const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=10&countrycodes=us&viewbox=-80.6,42.4,-74.6,39.6&q=' + encodeURIComponent(q), { signal: stop.signal });
+      if (!res.ok) throw new Error('lookup ' + res.status);
+      hits = (await res.json()).filter(h => (h.address || {}).state === 'Pennsylvania');
+    } finally { clearTimeout(t); }
+    if (!hits.length) return null;
+    const num = (q.match(/^\s*(\d+(?:-\d+)?[a-z]?)(?=[\s,])/i) || [])[1] || '', zip = (q.match(/\b(\d{5})(?:-\d{4})?\s*$/) || [])[1] || '';
+    const houses = hits.filter(h => num && String(h.address.house_number || '').toLowerCase().split(/[;,]/).some(x => x.trim() === num.toLowerCase())
+      && (!zip || !h.address.postcode || h.address.postcode.slice(0, 5) === zip));
+    const apart = houses.some(h => Math.abs(h.lat - houses[0].lat) > 0.0014 || Math.abs(h.lon - houses[0].lon) > 0.0018);
+    const hit = houses[0] || hits[0];
+    return { lat: +hit.lat, lng: +hit.lon, exact: houses.length > 0 && !apart, many: apart };
+  };
+
   window.RegCache = {
     ok,
     // → { records, time } or null

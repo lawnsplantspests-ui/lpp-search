@@ -316,6 +316,7 @@ window.renderLogs = function() {
   content.innerHTML = html;
 };
 
+const clock = t => new Date('2000-01-01T' + t).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
 function renderLogCard(log) {
   const t = new Date(log.timestamp);
   const dateStr = t.toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric'});
@@ -333,6 +334,9 @@ function renderLogCard(log) {
       </div>
       <div class="log-row"><span class="lbl">Address</span><span class="val">${escapeHtml(log.contactAddress)}</span></div>
       ${log.phoneCalled ? `<div class="log-row"><span class="lbl">Phone</span><span class="val"><a href="tel:${log.phoneCalled.replace(/[^0-9]/g,'')}">${escapeHtml(log.phoneCalled)}</a></span></div>` : ''}
+      ${log.method ? `<div class="log-row"><span class="lbl">How</span><span class="val">${escapeHtml(log.method)}</span></div>` : ''}
+      ${log.jobDate ? `<div class="log-row"><span class="lbl">Job date</span><span class="val">${escapeHtml(new Date(log.jobDate + 'T12:00').toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric'}))}${log.jobStart ? ', ' + escapeHtml(clock(log.jobStart)) : ''}${log.jobEnd ? ' to ' + escapeHtml(clock(log.jobEnd)) : ''}</span></div>` : ''}
+      ${log.products ? `<div class="log-row"><span class="lbl">Products</span><span class="val">${escapeHtml(log.products)}</span></div>` : ''}
       ${log.searchedAddress ? `<div class="log-row"><span class="lbl">Job</span><span class="val">${escapeHtml(log.searchedAddress)}</span></div>` : ''}
       ${log.note ? `<div class="log-note">"${escapeHtml(log.note)}"</div>` : ''}
       <div class="log-user">Logged by ${escapeHtml(log.userName || log.userEmail)}</div>

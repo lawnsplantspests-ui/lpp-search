@@ -147,8 +147,8 @@ details li{margin:7px 0 0 18px;font-size:14px}
 </script>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="regcache.js?v=2"></script>
-<script src="swarmkit.js"></script>
+<script src="regcache.js?v=3"></script>
+<script src="swarmkit.js?v=2"></script>
 <script>
 const K = SwarmKit, esc = K.esc, $ = id => document.getElementById(id);
 const HALF_MILE = 2640;
@@ -181,7 +181,7 @@ function openForm(rec) {
   K.open({ registry, hives: data.hives, record: rec, onSaved: (p, how) => {
     if (how === 'sent') { K.merge(raw, p); store(); }
     if (p.date) year = new Date(p.date).getFullYear();
-    draw(); toast(K.savedText(how));
+    draw(); toast(K.savedText(how, p));
   } });
 }
 $('logBtn').onclick = () => openForm();
